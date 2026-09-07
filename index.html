@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IMT Hyderabad — Academic Associate ERP Portal</title>
+  
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- External Export Libraries (Non-blocking) -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js" defer></script>
+
+  <!-- EmailJS SDK for direct live browser email transmission -->
+  <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@3/dist/email.min.js"></script>
+
+  <!-- Fallback Embedded Styles for Offline / Zero-Lag Rendering -->
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif; background-color: #0b1f3a; }
+    .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
+    .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+    .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+    .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  </style>
+</head>
+<body class="bg-slate-900 min-h-screen text-slate-900">
+  
+  <!-- Root SPA Application Container -->
+  <div id="app">
+    <div style="display: flex; align-items: center; justify-content: center; min-height: 100vh; color: white; font-family: sans-serif; text-align: center;">
+      <div>
+        <div style="font-size: 24px; font-weight: bold; margin-bottom: 8px;">Institute of Management Technology, Hyderabad</div>
+        <div style="font-size: 14px; color: #94a3b8;">Loading Academic Associate ERP Portal...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Standalone Application Script (Runs immediately) -->
+  <script src="js/bundle.js"></script>
+
+</body>
+</html>
