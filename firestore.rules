@@ -1,0 +1,162 @@
+rules_version = '2';
+
+// IMT Hyderabad — Academic Associate ERP Portal
+// Strict Role-Based Firestore Security Rules
+//
+// Paste this entire file into:
+// Firebase Console -> Databases & Storage -> Firestore Database -> Rules -> Publish
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasUserProfile() {
+      return isSignedIn() && exists(userDocPath(request.auth.uid));
+    }
+
+    function myProfile() {
+      return get(userDocPath(request.auth.uid)).data;
+    }
+
+    function isDean() {
+      return hasUserProfile() && myProfile().role == 'admin';
+    }
+
+    function isFaculty() {
+      return hasUserProfile() && myProfile().role == 'faculty';
+    }
+
+    function isAid() {
+      return hasUserProfile() && myProfile().role == 'aid';
+    }
+
+    function myLinkedId() {
+      return hasUserProfile() ? myProfile().linkedId : '';
+    }
+
+    function isBootstrapDeanEmail() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == 'hardikmishra100403@gmail.com';
+    }
+
+    // -----------------------------------------------------------------------
+    // User Profiles (role, linkedId, contact metadata — NEVER passwords)
+    // -----------------------------------------------------------------------
+    match /users/{uid} {
+      // Users can read their own profile; the Dean can read all profiles.
+      allow read: if isSignedIn() && (request.auth.uid == uid || isDean());
+
+      // Only the Dean can provision new user profiles, OR the designated
+      // bootstrap Dean email can create its own initial admin profile once.
+      allow create: if (
+        isDean() &&
+        request.resource.data.role in ['faculty', 'aid', 'admin']
+      ) || (
+        request.auth.uid == uid &&
+        isBootstrapDeanEmail() &&
+        request.resource.data.role == 'admin' &&
+        request.resource.data.email.lower() == 'hardikmishra100403@gmail.com'
+      );
+
+      // Dean can update any user profile.
+      // Regular users may only update their own non-privilege contact fields.
+      allow update: if isDean() || (
+        isSignedIn() &&
+        request.auth.uid == uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['phone', 'avatar', 'updatedAt'])
+      );
+
+      allow delete: if isDean();
+    }
+
+    // -----------------------------------------------------------------------
+    // Institutional Reference Data (signed-in read, Dean-only write)
+    // -----------------------------------------------------------------------
+    match /departments/{docId} {
+      allow read: if hasUserProfile();
+      allow write: if isDean();
+    }
+
+    match /faculty/{docId} {
+      allow read: if hasUserProfile();
+      allow write: if isDean();
+    }
+
+    match /academicAids/{docId} {
+      allow read: if hasUserProfile();
+      allow write: if isDean();
+    }
+
+    match /holidays/{docId} {
+      allow read: if hasUserProfile();
+      allow write: if isDean();
+    }
+
+    // -----------------------------------------------------------------------
+    // Assignments (Dean manages all; Faculty & Associates read only their own)
+    // -----------------------------------------------------------------------
+    match /assignments/{docId} {
+      allow read: if isDean() || (
+        hasUserProfile() && (
+          (isFaculty() && resource.data.facultyId == myLinkedId()) ||
+          (isAid() && resource.data.aidId == myLinkedId())
+        )
+      );
+      allow create, update, delete: if isDean();
+    }
+
+    // -----------------------------------------------------------------------
+    // Daily Work Entries (scoped by role and linkedId)
+    // -----------------------------------------------------------------------
+    match /dailyWorkEntries/{docId} {
+      allow read: if isDean() || (
+        hasUserProfile() && (
+          (isFaculty() && resource.data.facultyId == myLinkedId()) ||
+          (isAid() && resource.data.aidId == myLinkedId())
+        )
+      );
+
+      allow create: if isDean() || (
+        isAid() &&
+        request.resource.data.aidId == myLinkedId() &&
+        request.resource.data.status == 'Submitted'
+      );
+
+      allow update: if isDean() || (
+        isFaculty() &&
+        resource.data.facultyId == myLinkedId() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['facultyRemarks', 'status', 'updatedAt'])
+      ) || (
+        isAid() &&
+        resource.data.aidId == myLinkedId() &&
+        resource.data.status == 'Submitted' &&
+        request.resource.data.aidId == resource.data.aidId &&
+        request.resource.data.status == 'Submitted'
+      );
+
+      allow delete: if isDean();
+    }
+
+    // -----------------------------------------------------------------------
+    // Audit Logs (immutable append-only; Dean reads all)
+    // -----------------------------------------------------------------------
+    match /auditLogs/{docId} {
+      allow read: if isDean();
+      allow create: if hasUserProfile();
+      allow update, delete: if false;
+    }
+
+    // Deny everything else by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
