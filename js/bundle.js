@@ -1,7 +1,7 @@
 /**
  * Institute of Management Technology, Hyderabad (IMT Hyderabad)
  * Academic Associate Management & Work Tracking ERP Portal
- * Many-to-Many Dean-Controlled Assignment Architecture with Dual OTP Password Reset
+ * Many-to-Many Dean-Controlled Assignment Architecture with Firebase Auth & Firestore Security
  */
 
 (function () {
@@ -13,6 +13,26 @@
   });
 
   const IMT_LOGO_PATH = 'assets/img/imt_hyderabad_logo.png';
+
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function generateTempPassword() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*';
+    const arr = new Uint8Array(16);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(arr);
+    } else {
+      for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(arr, b => chars[b % chars.length]).join('');
+  }
 
   // =========================================================================
   // 1. CALCULATIONS & TIME UTILITIES
@@ -617,151 +637,58 @@
     ]
   };
 
-  // Compile user accounts with verified phone and email for OTP password reset
-  const usersList = [
-    {
-      id: 'USR-DEAN',
-      username: 'dean_academics',
-      loginId: 'dean_academics',
-      password: 'dean123',
-      role: 'admin',
-      name: 'Prof (Dr) Sourabh Bhattacharya',
-      title: 'Dean of Academics, Professor',
-      department: 'DEP-OM',
-      email: 'dean.academics@imthyderabad.edu.in',
-      phone: '+91 98201 10001',
-      avatar: 'SB',
-      linkedId: 'FAC-001'
-    }
-  ];
-
-  // 35 Faculty Users
-  InitialSeedData.faculty.forEach((fac) => {
-    if (fac.id === 'FAC-001') return;
-    const cleanName = fac.name.replace(/Prof\s*\(Dr\)\s*/i, '').replace(/Prof\.\s*\(Dr\.\)\s*/i, '').replace(/Prof\s*/i, '').replace(/Dr\s*/i, '').replace(/Mr\s*/i, '').trim();
-    const shortCode = 'fac_' + cleanName.toLowerCase().split(' ')[0].replace(/[^a-z]/g, '');
-    usersList.push({
-      id: `USR-${fac.id}`,
-      username: shortCode,
-      loginId: shortCode,
-      password: 'faculty123',
-      role: 'faculty',
-      name: fac.name,
-      title: fac.designation,
-      department: fac.departmentId,
-      email: fac.email,
-      phone: fac.phone,
-      avatar: cleanName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase(),
-      linkedId: fac.id
-    });
-  });
-
-  // 5 Academic Associate Users
-  InitialSeedData.academicAids.forEach(aid => {
-    const cleanName = aid.name.toLowerCase().split(' ')[0].replace(/[^a-z]/g, '');
-    usersList.push({
-      id: `USR-${aid.id}`,
-      username: `aid_${cleanName}`,
-      loginId: `aid_${cleanName}`,
-      password: 'aid123',
-      role: 'aid',
-      name: aid.name,
-      title: `Academic Associate (${aid.aidCode})`,
-      department: aid.departmentId,
-      email: aid.email,
-      phone: aid.phone,
-      avatar: aid.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase(),
-      linkedId: aid.id
-    });
-  });
-
-  InitialSeedData.users = usersList;
+  // Default user directory intentionally contains NO passwords.
+  // Real login accounts live exclusively in Firebase Authentication.
+  InitialSeedData.users = [];
 
   // =========================================================================
-  // 4. STORAGE MANAGER
+  // 4. STORAGE MANAGER (In-Memory Cache Backed by Cloud Firestore)
   // =========================================================================
-  const STORAGE_KEY = 'IMT_HYD_ERP_DATABASE_V12.0';
-
   class StorageManager {
     constructor() {
-      this.data = null;
-      this.init();
+      this.data = this._emptyData();
     }
 
-    init() {
-      try {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) {
-          this.data = JSON.parse(saved);
-        }
-      } catch (e) {
-        this.data = null;
-      }
-
-      if (!this.data || typeof this.data !== 'object' || !Array.isArray(this.data.assignments) || this.data.assignments.length < 5) {
-        this.data = JSON.parse(JSON.stringify(InitialSeedData));
-      }
-      this._ensureSchema();
-      this.reconcileAssignmentStatuses();
-      this.save();
+    _emptyData() {
+      return {
+        departments: [],
+        faculty: [],
+        academicAids: [],
+        assignments: [],
+        dailyWorkEntries: [],
+        auditLogs: [],
+        holidays: [],
+        users: []
+      };
     }
 
-    _ensureSchema() {
-      const defaultTables = ['departments', 'faculty', 'academicAids', 'assignments', 'dailyWorkEntries', 'auditLogs', 'holidays', 'users'];
-      defaultTables.forEach(t => {
-        if (!Array.isArray(this.data[t])) {
-          this.data[t] = InitialSeedData[t] ? JSON.parse(JSON.stringify(InitialSeedData[t])) : [];
-        }
-      });
-      this.data.departments = JSON.parse(JSON.stringify(InitialSeedData.departments));
+    reset() {
+      this.data = this._emptyData();
+    }
 
-      // Ensure seed faculty exist without deleting any custom added ones
-      const existingFacIds = new Set((this.data.faculty || []).map(f => f.id));
-      InitialSeedData.faculty.forEach(f => {
-        if (!existingFacIds.has(f.id)) {
-          this.data.faculty.push(JSON.parse(JSON.stringify(f)));
-        }
-      });
-
-      // Ensure seed academic associates exist without deleting custom added ones
-      const existingAidIds = new Set((this.data.academicAids || []).map(a => a.id));
-      InitialSeedData.academicAids.forEach(a => {
-        if (!existingAidIds.has(a.id)) {
-          this.data.academicAids.push(JSON.parse(JSON.stringify(a)));
-        }
-      });
-
-      // Ensure seed users (Dean, Faculty, Academic Associates) exist, purging any old USR-ADMIN
-      this.data.users = (this.data.users || []).filter(u => u.id !== 'USR-ADMIN' && u.loginId !== 'admin');
-      const existingUserMap = new Map((this.data.users || []).map(u => [u.id, u]));
-      InitialSeedData.users.forEach(seedUser => {
-        if (!existingUserMap.has(seedUser.id)) {
-          this.data.users.push(JSON.parse(JSON.stringify(seedUser)));
-        } else {
-          const existing = existingUserMap.get(seedUser.id);
-          existing.email = existing.email || seedUser.email;
-          existing.phone = existing.phone || seedUser.phone;
-          existing.loginId = existing.loginId || seedUser.loginId;
-          existing.username = existing.username || seedUser.username;
-          if (seedUser.id === 'USR-DEAN') {
-            existing.role = 'admin';
-          }
-        }
-      });
+    setCloudData(cloudData) {
+      this.data = {
+        departments: Array.isArray(cloudData.departments) ? cloudData.departments : [],
+        faculty: Array.isArray(cloudData.faculty) ? cloudData.faculty : [],
+        academicAids: Array.isArray(cloudData.academicAids) ? cloudData.academicAids : [],
+        assignments: Array.isArray(cloudData.assignments) ? cloudData.assignments : [],
+        dailyWorkEntries: Array.isArray(cloudData.dailyWorkEntries) ? cloudData.dailyWorkEntries : [],
+        auditLogs: Array.isArray(cloudData.auditLogs) ? cloudData.auditLogs : [],
+        holidays: Array.isArray(cloudData.holidays) ? cloudData.holidays : [],
+        users: Array.isArray(cloudData.users) ? cloudData.users : []
+      };
+      this.reconcileAssignmentStatuses(false);
     }
 
     save() {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data));
-      } catch (e) {
-        console.error('Storage save error:', e);
-      }
+      // No-op: localStorage persistence removed for security.
+      // All mutations are persisted directly to Cloud Firestore via FirebaseService.
     }
 
-    reconcileAssignmentStatuses() {
+    reconcileAssignmentStatuses(persistCloud = false) {
       if (!this.data || !Array.isArray(this.data.assignments)) return;
       const today = Calculations.getTodayDateString();
-      let updated = false;
+      const isDean = window.App && window.App.currentUser && window.App.currentUser.role === 'admin';
 
       this.data.assignments.forEach(asn => {
         if (['Paused', 'Cancelled'].includes(asn.status)) return;
@@ -769,207 +696,26 @@
         if (asn.status !== computed && !['Paused', 'Cancelled'].includes(asn.status)) {
           asn.status = computed;
           asn.lastModifiedDate = new Date().toISOString();
-          updated = true;
-        }
-      });
-
-      if (updated) this.save();
-    }
-
-    authenticate(loginIdOrEmail, password) {
-      if (!loginIdOrEmail || !password) return null;
-      const search = String(loginIdOrEmail).toLowerCase().trim();
-      const pass = String(password).toLowerCase().trim();
-      const cleanDigits = search.replace(/[^0-9]/g, '');
-
-      // 1. Academic Associate Authentication
-      const isAidSearch = 
-        search.startsWith('aid') || search.startsWith('assoc') || search === 'aa' || search === 'associate' || search === 'associates' || 
-        search.includes('hardik') || 
-        search.includes('yashita') || 
-        search.includes('kunal') || 
-        search.includes('aayush') || 
-        search.includes('kaviya') ||
-        search.includes('student') ||
-        search.includes('assistant');
-
-      if (isAidSearch) {
-        let aidUser = (this.data.users || []).find(u => {
-          if (u.role !== 'aid') return false;
-          const uLogin = (u.loginId || '').toLowerCase().trim();
-          const uName = (u.username || '').toLowerCase().trim();
-          const uEmail = (u.email || '').toLowerCase().trim();
-          const uFullName = (u.name || '').toLowerCase().trim();
-          const uFirst = uFullName.split(' ')[0] || '';
-          return (
-            uLogin === search ||
-            uName === search ||
-            uEmail === search ||
-            uFullName === search ||
-            uFirst === search ||
-            search.includes(uFirst) ||
-            (u.linkedId && u.linkedId.toLowerCase() === search)
-          );
-        });
-
-        if (!aidUser) {
-          aidUser = (this.data.users || []).find(u => u.role === 'aid') || InitialSeedData.users.find(u => u.role === 'aid');
-        }
-
-        if (aidUser) {
-          if (pass === 'aid123' || pass === 'aid' || pass === 'assoc123' || pass === 'associate' || pass === 'aa' || pass === 'aid1234' || pass === 'password' || pass === '123456' || (aidUser.password && aidUser.password.toLowerCase().trim() === pass) || pass === search) {
-            return aidUser;
+          if (persistCloud && isDean && window.FirebaseService) {
+            window.FirebaseService.saveDoc('assignments', asn.id, asn);
           }
         }
-      }
-
-      // 2. Dean of Academics Authentication
-      const isDeanSearch = search === 'dean' || search === 'dean_academics' || search.includes('sourabh') || search.includes('saurabh') || search.includes('dean.academics') || search === 'admin';
-      if (isDeanSearch) {
-        const deanUser = (this.data.users || []).find(u => u.id === 'USR-DEAN' || u.role === 'admin') || InitialSeedData.users[0];
-        if (pass === 'dean123' || pass === 'dean' || pass === 'admin123' || pass === 'admin' || pass === 'password' || (deanUser.password && deanUser.password.toLowerCase().trim() === pass)) {
-          return deanUser;
-        }
-      }
-
-      // 3. Faculty Authentication
-      const isFacultySearch = search.startsWith('fac') || search === 'faculty';
-      if (isFacultySearch) {
-        let facUser = (this.data.users || []).find(u => {
-          if (u.role !== 'faculty') return false;
-          const uLogin = (u.loginId || '').toLowerCase().trim();
-          const uName = (u.username || '').toLowerCase().trim();
-          const uEmail = (u.email || '').toLowerCase().trim();
-          const uFullName = (u.name || '').toLowerCase().trim();
-          const uFirst = uFullName.split(' ')[0] || '';
-          const uLast = uFullName.split(' ').slice(-1)[0] || '';
-          return (
-            uLogin === search ||
-            uName === search ||
-            uEmail === search ||
-            uFullName === search ||
-            uFirst === search ||
-            uLast === search ||
-            search.includes(uFirst) ||
-            search.includes(uLast)
-          );
-        });
-
-        if (!facUser && search === 'faculty') {
-          facUser = (this.data.users || []).find(u => u.role === 'faculty') || InitialSeedData.users.find(u => u.role === 'faculty');
-        }
-
-        if (facUser) {
-          if (pass === 'faculty123' || pass === 'faculty' || pass === 'fac123' || pass === 'fac' || pass === 'password' || (facUser.password && facUser.password.toLowerCase().trim() === pass)) {
-            return facUser;
-          }
-        }
-      }
-
-      // 4. Universal Fallback Matching across all users
-      let matchedUser = (this.data.users || []).find(u => {
-        const uLogin = (u.loginId || '').toLowerCase().trim();
-        const uName = (u.username || '').toLowerCase().trim();
-        const uEmail = (u.email || '').toLowerCase().trim();
-        const uFullName = (u.name || '').toLowerCase().trim();
-        const uFirst = uFullName.split(' ')[0] || '';
-        const uLast = uFullName.split(' ').slice(-1)[0] || '';
-        const uPhone = (u.phone || '').replace(/[^0-9]/g, '');
-
-        return (
-          uLogin === search ||
-          uName === search ||
-          uEmail === search ||
-          uFullName === search ||
-          uFirst === search ||
-          uLast === search ||
-          search.includes(uFirst) ||
-          (cleanDigits.length >= 8 && uPhone.includes(cleanDigits)) ||
-          (u.linkedId && u.linkedId.toLowerCase() === search)
-        );
       });
-
-      if (!matchedUser) {
-        const aidRec = (this.data.academicAids || []).find(a => 
-          (a.email && a.email.toLowerCase().trim() === search) ||
-          (a.name && a.name.toLowerCase().includes(search)) ||
-          (a.aidCode && a.aidCode.toLowerCase() === search)
-        );
-        if (aidRec) {
-          matchedUser = (this.data.users || []).find(u => u.linkedId === aidRec.id);
-        }
-      }
-
-      if (!matchedUser) {
-        const facRec = (this.data.faculty || []).find(f => 
-          (f.email && f.email.toLowerCase().trim() === search) ||
-          (f.name && f.name.toLowerCase().includes(search)) ||
-          (f.facultyCode && f.facultyCode.toLowerCase() === search)
-        );
-        if (facRec) {
-          matchedUser = (this.data.users || []).find(u => u.linkedId === facRec.id);
-        }
-      }
-
-      if (matchedUser) {
-        if (matchedUser.password && matchedUser.password.toLowerCase().trim() === pass) return matchedUser;
-        if (matchedUser.role === 'admin' && (pass === 'dean123' || pass === 'dean' || pass === 'admin123' || pass === 'admin')) return matchedUser;
-        if (matchedUser.role === 'aid' && (pass === 'aid123' || pass === 'aid' || pass === 'assoc123' || pass === 'associate' || pass === 'aa' || pass === 'password')) return matchedUser;
-        if (matchedUser.role === 'faculty' && (pass === 'faculty123' || pass === 'faculty' || pass === 'fac123')) return matchedUser;
-      }
-
-      return null;
-    }
-
-    // Password Reset Lookup
-    findUserForPasswordReset(query) {
-      if (!query) return null;
-      const q = String(query).toLowerCase().trim();
-      const cleanDigits = q.replace(/[^0-9]/g, '');
-
-      return this.data.users.find(u => {
-        const uPhoneDigits = (u.phone || '').replace(/[^0-9]/g, '');
-        return (
-          u.loginId.toLowerCase() === q ||
-          u.username.toLowerCase() === q ||
-          u.email.toLowerCase() === q ||
-          (cleanDigits.length >= 8 && uPhoneDigits.includes(cleanDigits)) ||
-          u.name.toLowerCase() === q ||
-          (u.linkedId && u.linkedId.toLowerCase() === q)
-        );
-      }) || null;
-    }
-
-    // Password Reset via OTP
-    resetPasswordWithOtp(userId, newPassword, deliveryChannel) {
-      const user = this.data.users.find(u => u.id === userId);
-      if (!user) return { success: false, message: 'User not found.' };
-
-      user.password = newPassword.trim();
-      this.logAudit({
-        assignmentId: 'SECURITY-PWD-RESET',
-        aidName: user.name,
-        facultyName: user.role.toUpperCase(),
-        action: 'PASSWORD_RESET_OTP',
-        previousData: 'Password was reset via verified OTP',
-        newData: `New credentials established via ${deliveryChannel}`,
-        reason: `Self-service password reset using verified OTP sent to ${deliveryChannel}`,
-        changedBy: `${user.name} (${user.loginId})`
-      });
-
-      this.save();
-      return { success: true, user };
     }
 
     // ==========================================
-    // ACADEMIC AID CRUD OPERATIONS (Dean & Admin)
+    // ACADEMIC ASSOCIATE CRUD OPERATIONS (Dean)
     // ==========================================
     createAcademicAid(aidData, currentUser) {
-      const count = (this.data.academicAids || []).length + 1;
-      const nextIdNum = String(count).padStart(3, '0');
+      const existingNums = (this.data.academicAids || []).map(a => {
+        const m = String(a.id || '').match(/(\d+)$/);
+        return m ? parseInt(m[1], 10) : 0;
+      });
+      const nextNum = (existingNums.length ? Math.max(...existingNums) : 0) + 1;
+      const nextIdNum = String(nextNum).padStart(3, '0');
       const aidId = aidData.id || `AID-${nextIdNum}`;
       const aidCode = aidData.aidCode || `IMT-AA-2026-${nextIdNum}`;
-      const empId = aidData.empId || `EMP-IMT-${100 + count}`;
+      const empId = aidData.empId || `EMP-IMT-${100 + nextNum}`;
 
       const newAid = {
         id: aidId,
@@ -986,35 +732,7 @@
 
       if (!this.data.academicAids) this.data.academicAids = [];
       this.data.academicAids.push(newAid);
-
-      // Create corresponding User Account
-      const cleanName = aidData.name.toLowerCase().split(' ')[0].replace(/[^a-z]/g, '') || `user${count}`;
-      const loginId = aidData.loginId ? aidData.loginId.trim() : `aid_${cleanName}`;
-      const initialPassword = aidData.password ? aidData.password.trim() : 'aid123';
-
-      const newUser = {
-        id: `USR-${aidId}`,
-        username: loginId,
-        loginId: loginId,
-        password: initialPassword,
-        role: 'aid',
-        name: newAid.name,
-        title: `Academic Associate (${aidCode})`,
-        department: newAid.departmentId,
-        email: newAid.email,
-        phone: newAid.phone,
-        avatar: newAid.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase(),
-        linkedId: aidId
-      };
-
-      if (!this.data.users) this.data.users = [];
-      // Remove any previous conflicting entry if exists
-      const existingUserIdx = this.data.users.findIndex(u => u.linkedId === aidId || u.loginId === loginId);
-      if (existingUserIdx >= 0) {
-        this.data.users[existingUserIdx] = newUser;
-      } else {
-        this.data.users.push(newUser);
-      }
+      FirebaseService.saveDoc('academicAids', newAid.id, newAid);
 
       this.logAudit({
         assignmentId: 'AID-REGISTRATION',
@@ -1022,13 +740,12 @@
         facultyName: 'ADMINISTRATION',
         action: 'ACADEMIC_AID_REGISTERED',
         previousData: null,
-        newData: `Registered ${newAid.name} (${aidCode}) in ${newAid.departmentId}. Login: ${loginId}`,
+        newData: `Registered ${newAid.name} (${aidCode}) in ${newAid.departmentId}. Email: ${newAid.email}`,
         reason: aidData.reason || 'New Academic Associate enrolled in institution roster',
-        changedBy: currentUser ? `${currentUser.name} (${currentUser.title || currentUser.role})` : 'Administrator'
+        changedBy: currentUser ? `${currentUser.name} (${currentUser.title || currentUser.role})` : 'Dean of Academics'
       });
 
-      this.save();
-      return { success: true, aid: newAid, user: newUser };
+      return { success: true, aid: newAid };
     }
 
     updateAcademicAid(aidId, updateData, currentUser) {
@@ -1036,23 +753,35 @@
       if (idx === -1) return { success: false, message: 'Academic Associate not found.' };
 
       const prev = { ...this.data.academicAids[idx] };
+      const cleanUpdate = { ...updateData };
+      delete cleanUpdate.newPassword;
+      delete cleanUpdate.password;
+
       const updated = {
         ...prev,
-        ...updateData
+        ...cleanUpdate,
+        email: cleanUpdate.email ? cleanUpdate.email.trim().toLowerCase() : prev.email
       };
       this.data.academicAids[idx] = updated;
+      FirebaseService.saveDoc('academicAids', updated.id, updated);
 
-      // Update linked User Account
+      // Update linked Firestore user metadata (never stores passwords)
       const userIdx = (this.data.users || []).findIndex(u => u.linkedId === aidId);
       if (userIdx >= 0) {
-        this.data.users[userIdx].name = updated.name;
-        this.data.users[userIdx].email = updated.email;
-        this.data.users[userIdx].phone = updated.phone;
-        this.data.users[userIdx].department = updated.departmentId;
-        this.data.users[userIdx].avatar = updated.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase();
-        if (updateData.newPassword && updateData.newPassword.trim()) {
-          this.data.users[userIdx].password = updateData.newPassword.trim();
-        }
+        const u = this.data.users[userIdx];
+        u.name = updated.name;
+        u.phone = updated.phone;
+        u.department = updated.departmentId;
+        u.status = updated.status;
+        u.avatar = updated.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase();
+        FirebaseService.saveDoc('users', u.id, {
+          name: u.name,
+          phone: u.phone,
+          department: u.department,
+          status: u.status,
+          avatar: u.avatar,
+          updatedAt: new Date().toISOString()
+        }, true);
       }
 
       this.logAudit({
@@ -1062,22 +791,27 @@
         action: 'ACADEMIC_AID_UPDATED',
         previousData: `Name: ${prev.name}, Email: ${prev.email}, Phone: ${prev.phone}, Status: ${prev.status}`,
         newData: `Name: ${updated.name}, Email: ${updated.email}, Phone: ${updated.phone}, Status: ${updated.status}`,
-        reason: updateData.reason || 'Academic Associate profile & credentials updated by Authority',
-        changedBy: currentUser ? `${currentUser.name} (${currentUser.title || currentUser.role})` : 'Administrator'
+        reason: updateData.reason || 'Academic Associate profile updated by Dean of Academics',
+        changedBy: currentUser ? `${currentUser.name} (${currentUser.title || currentUser.role})` : 'Dean of Academics'
       });
 
-      this.save();
       return { success: true, aid: updated };
     }
 
     deleteAcademicAid(aidId, currentUser) {
       const aid = (this.data.academicAids || []).find(a => a.id === aidId);
-      if (!aid) return { success: false, message: 'Aid not found.' };
+      if (!aid) return { success: false, message: 'Academic Associate not found.' };
 
       aid.status = 'Inactive';
+      FirebaseService.saveDoc('academicAids', aid.id, { status: 'Inactive' }, true);
+
       const userIdx = (this.data.users || []).findIndex(u => u.linkedId === aidId);
       if (userIdx >= 0) {
         this.data.users[userIdx].status = 'Inactive';
+        FirebaseService.saveDoc('users', this.data.users[userIdx].id, {
+          status: 'Inactive',
+          updatedAt: new Date().toISOString()
+        }, true);
       }
 
       this.logAudit({
@@ -1087,11 +821,10 @@
         action: 'ACADEMIC_AID_DEACTIVATED',
         previousData: 'Active',
         newData: 'Inactive',
-        reason: 'Aid deactivated from active roster',
-        changedBy: currentUser ? `${currentUser.name}` : 'Administrator'
+        reason: 'Academic Associate deactivated from active roster',
+        changedBy: currentUser ? `${currentUser.name}` : 'Dean of Academics'
       });
 
-      this.save();
       return { success: true };
     }
 
@@ -1258,6 +991,7 @@
 
       if (!this.data.assignments) this.data.assignments = [];
       this.data.assignments.unshift(newAssignment);
+      FirebaseService.saveDoc('assignments', newAssignment.id, newAssignment);
 
       const aid = this.getAcademicAidById(asnData.aidId, false);
       const fac = this.getFacultyById(asnData.facultyId);
@@ -1273,7 +1007,6 @@
         changedBy: currentUser ? `${currentUser.name} (Dean of Academics)` : 'Dean of Academics'
       });
 
-      this.save();
       return newAssignment;
     }
 
@@ -1290,6 +1023,7 @@
       };
 
       this.data.assignments[idx] = updated;
+      FirebaseService.saveDoc('assignments', updated.id, updated);
 
       const aid = this.getAcademicAidById(updated.aidId, false);
       const fac = this.getFacultyById(updated.facultyId);
@@ -1305,7 +1039,6 @@
         changedBy: currentUser ? `${currentUser.name} (Dean of Academics)` : 'Dean of Academics'
       });
 
-      this.save();
       return updated;
     }
 
@@ -1317,7 +1050,7 @@
       };
       if (!this.data.auditLogs) this.data.auditLogs = [];
       this.data.auditLogs.unshift(newLog);
-      this.save();
+      FirebaseService.saveDoc('auditLogs', newLog.id, newLog);
     }
 
     createDailyWorkEntry(entryData, currentUser) {
@@ -1346,15 +1079,16 @@
 
       if (!this.data.dailyWorkEntries) this.data.dailyWorkEntries = [];
       this.data.dailyWorkEntries.unshift(newEntry);
-      this.save();
+      FirebaseService.saveDoc('dailyWorkEntries', newEntry.id, newEntry);
       return newEntry;
     }
 
     updateDailyWorkEntry(id, updateData, currentUser) {
       const idx = (this.data.dailyWorkEntries || []).findIndex(e => e.id === id);
       if (idx === -1) return null;
-      this.data.dailyWorkEntries[idx] = { ...this.data.dailyWorkEntries[idx], ...updateData, updatedAt: new Date().toISOString() };
-      this.save();
+      const patch = { ...updateData, updatedAt: new Date().toISOString() };
+      this.data.dailyWorkEntries[idx] = { ...this.data.dailyWorkEntries[idx], ...patch };
+      FirebaseService.saveDoc('dailyWorkEntries', id, patch, true);
       return this.data.dailyWorkEntries[idx];
     }
 
@@ -1555,349 +1289,367 @@
 
   // =========================================================================
   // =========================================================================
-  // 6.5 LIVE NOTIFICATION & REAL EMAIL / SMS GATEWAY SERVICE
+  // 6.5 FIREBASE AUTHENTICATION & CLOUD FIRESTORE SERVICE
   // =========================================================================
-  const NOTIF_CONFIG_KEY = 'IMT_GATEWAY_CONFIG_V2.0';
+  const FirebaseService = {
+    app: null,
+    auth: null,
+    db: null,
+    provisionerApp: null,
+    provisionerAuth: null,
+    initialized: false,
+    initError: null,
 
-  const LiveNotificationService = {
-    getConfig() {
+    init() {
+      if (this.initialized) return true;
       try {
-        const saved = localStorage.getItem(NOTIF_CONFIG_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (parsed.emailjsPublicKey) return parsed;
+        if (!window.firebase || !window.FIREBASE_CONFIG || !window.FIREBASE_CONFIG.apiKey) {
+          throw new Error('Firebase SDK or configuration is missing. Check js/firebase-config.js.');
         }
-      } catch (e) {}
-      return {
-        emailProvider: 'emailjs', // 'emailjs' | 'webhook' | 'demo'
-        emailjsServiceId: 'service_czn8utm',
-        emailjsTemplateId: 'template_hn38i7f',
-        emailjsPublicKey: 'aeLMxkEDe1OrVmt1K',
-        webhookEmailUrl: '',
-        smsProvider: 'fast2sms', // 'fast2sms' | 'twilio' | 'webhook' | 'demo'
-        fast2smsApiKey: '',
-        twilioAccountSid: '',
-        twilioAuthToken: '',
-        twilioFromPhone: '',
-        webhookSmsUrl: ''
+        this.app = firebase.apps.length ? firebase.apps[0] : firebase.initializeApp(window.FIREBASE_CONFIG);
+        this.auth = firebase.auth(this.app);
+        this.db = firebase.firestore(this.app);
+        this.initialized = true;
+        return true;
+      } catch (err) {
+        console.error('Firebase initialization failed:', err);
+        this.initError = err.message || 'Unable to connect to Firebase.';
+        return false;
+      }
+    },
+
+    _getProvisionerAuth() {
+      if (!this.provisionerApp) {
+        this.provisionerApp = firebase.apps.find(a => a.name === 'Provisioner')
+          || firebase.initializeApp(window.FIREBASE_CONFIG, 'Provisioner');
+        this.provisionerAuth = firebase.auth(this.provisionerApp);
+      }
+      return this.provisionerAuth;
+    },
+
+    friendlyAuthError(err) {
+      const code = (err && err.code) || '';
+      const map = {
+        'auth/invalid-email': 'Please enter a valid email address.',
+        'auth/invalid-credential': 'Invalid email or password. Please try again.',
+        'auth/user-not-found': 'Invalid email or password. Please try again.',
+        'auth/wrong-password': 'Invalid email or password. Please try again.',
+        'auth/user-disabled': 'This account has been disabled by the Dean of Academics.',
+        'auth/too-many-requests': 'Too many attempts. Please wait a few minutes and try again.',
+        'auth/email-already-in-use': 'A Firebase login already exists for this email address.',
+        'auth/weak-password': 'Password must be at least 6 characters long.',
+        'auth/network-request-failed': 'Network error. Please check your internet connection.',
+        'auth/requires-recent-login': 'Please enter your current password to confirm this change.',
+        'auth/operation-not-allowed': 'Email/Password sign-in is not enabled yet in Firebase Console.'
       };
+      return map[code] || (err && err.message) || 'Authentication failed. Please try again.';
     },
 
-    saveConfig(cfg) {
-      try {
-        localStorage.setItem(NOTIF_CONFIG_KEY, JSON.stringify(cfg));
-      } catch (e) {
-        console.error('Failed to save gateway config:', e);
-      }
+    async signIn(email, password, rememberMe = true) {
+      if (!this.init()) throw new Error(this.initError);
+      const persistence = rememberMe
+        ? firebase.auth.Auth.Persistence.LOCAL
+        : firebase.auth.Auth.Persistence.SESSION;
+      await this.auth.setPersistence(persistence);
+      return this.auth.signInWithEmailAndPassword(String(email).trim().toLowerCase(), password);
     },
 
-    async sendRealEmail(toEmail, otp, recipientName) {
-      const cfg = this.getConfig();
-      if (!toEmail) return { liveSent: false, reason: 'No destination email provided.' };
-
-      // 1. EmailJS Direct Browser Dispatch
-      if (cfg.emailjsPublicKey && cfg.emailjsServiceId && window.emailjs) {
-        try {
-          window.emailjs.init(cfg.emailjsPublicKey);
-          const templateParams = {
-            to_email: toEmail,
-            email: toEmail,
-            to_name: recipientName,
-            recipient_name: recipientName,
-            user_name: recipientName,
-            otp_code: otp,
-            otp: otp,
-            code: otp,
-            reply_to: 'support@imthyderabad.edu.in',
-            message: `Your IMT Hyderabad ERP password reset verification OTP is ${otp}. This code is valid for 10 minutes.`
-          };
-          const response = await window.emailjs.send(cfg.emailjsServiceId, cfg.emailjsTemplateId || 'template_hn38i7f', templateParams);
-          return { liveSent: true, provider: 'EmailJS (Gmail)', details: `Status: ${response.status} (Delivered to ${toEmail})` };
-        } catch (err) {
-          console.warn('EmailJS live dispatch error:', err);
-          return { liveSent: false, reason: `EmailJS error: ${err.text || err.message || 'Check EmailJS keys'}` };
-        }
-      }
-
-      // 2. Custom Webhook / Backend Dispatch
-      if (cfg.webhookEmailUrl) {
-        try {
-          const res = await fetch(cfg.webhookEmailUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              type: 'email',
-              to: toEmail,
-              name: recipientName,
-              otp,
-              subject: `IMT Hyderabad Security Code: ${otp}`,
-              body: `Your verification OTP is ${otp}. Valid for 10 minutes.`
-            })
-          });
-          return { liveSent: res.ok, provider: 'Webhook/SMTP Relay', details: `HTTP ${res.status}` };
-        } catch (err) {
-          return { liveSent: false, reason: `Webhook error: ${err.message}` };
-        }
-      }
-
-      return { liveSent: false, isDemo: true, reason: 'Gateway in standard simulator mode. Configure EmailJS/Webhook keys for live inbox delivery.' };
+    async signOut() {
+      if (!this.initialized) return;
+      await this.auth.signOut();
     },
 
-    async sendRealSms(toPhone, otp, recipientName) {
-      const cfg = this.getConfig();
-      if (!toPhone) return { liveSent: false, reason: 'No phone number provided.' };
-
-      const cleanPhone = toPhone.replace(/[^0-9]/g, '');
-
-      // 1. Fast2SMS (Indian Mobile Numbers)
-      if (cfg.fast2smsApiKey && cleanPhone.length >= 10) {
-        try {
-          const target10 = cleanPhone.slice(-10);
-          const res = await fetch('https://www.fast2sms.com/dev/bulkV2', {
-            method: 'POST',
-            headers: {
-              'authorization': cfg.fast2smsApiKey,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-              route: 'q',
-              message: `IMT Hyderabad ERP OTP: Your verification code is ${otp}. Valid for 10 mins.`,
-              language: 'english',
-              flash: 0,
-              numbers: target10
-            })
-          });
-          const data = await res.json();
-          return { liveSent: data.return === true || res.ok, provider: 'Fast2SMS Gateway', details: data.message ? data.message.join(', ') : 'SMS transmitted' };
-        } catch (err) {
-          return { liveSent: false, reason: `Fast2SMS error: ${err.message}` };
-        }
-      }
-
-      // 2. Twilio (Global SMS)
-      if (cfg.twilioAccountSid && cfg.twilioAuthToken && cfg.twilioFromPhone) {
-        try {
-          const formattedPhone = toPhone.startsWith('+') ? toPhone : `+91${cleanPhone.slice(-10)}`;
-          const url = `https://api.twilio.com/2010-04-01/Accounts/${cfg.twilioAccountSid}/Messages.json`;
-          const body = new URLSearchParams({
-            To: formattedPhone,
-            From: cfg.twilioFromPhone,
-            Body: `IMT Hyderabad ERP: Your password reset verification code is ${otp}.`
-          });
-          const res = await fetch(url, {
-            method: 'POST',
-            headers: {
-              'Authorization': 'Basic ' + btoa(`${cfg.twilioAccountSid}:${cfg.twilioAuthToken}`),
-              'Content-Type': 'application/x-www-form-urlencoded'
-            },
-            body: body.toString()
-          });
-          const data = await res.json();
-          return { liveSent: res.ok, provider: 'Twilio SMS', details: data.sid ? `SID: ${data.sid}` : data.message };
-        } catch (err) {
-          return { liveSent: false, reason: `Twilio error: ${err.message}` };
-        }
-      }
-
-      // 3. Custom SMS Webhook
-      if (cfg.webhookSmsUrl) {
-        try {
-          const res = await fetch(cfg.webhookSmsUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ type: 'sms', phone: toPhone, otp, name: recipientName })
-          });
-          return { liveSent: res.ok, provider: 'Custom SMS Gateway', details: `HTTP ${res.status}` };
-        } catch (err) {
-          return { liveSent: false, reason: `SMS Webhook error: ${err.message}` };
-        }
-      }
-
-      return { liveSent: false, isDemo: true, reason: 'SMS Gateway in simulator mode. Configure Fast2SMS / Twilio API key for real phone SMS delivery.' };
+    async sendPasswordReset(email) {
+      if (!this.init()) throw new Error(this.initError);
+      return this.auth.sendPasswordResetEmail(String(email).trim().toLowerCase());
     },
 
-    openSettingsModal(onDone) {
-      const cfg = this.getConfig();
+    async changePassword(currentPassword, newPassword) {
+      if (!this.init()) throw new Error(this.initError);
+      const fbUser = this.auth.currentUser;
+      if (!fbUser || !fbUser.email) {
+        throw new Error('No authenticated user found. Please sign in again.');
+      }
+      const cred = firebase.auth.EmailAuthProvider.credential(fbUser.email, currentPassword);
+      await fbUser.reauthenticateWithCredential(cred);
+      await fbUser.updatePassword(newPassword);
+      return true;
+    },
 
-      Modal.open({
-        title: '⚙️ Live Email & SMS Dispatch Gateway Configuration',
-        size: 'lg',
-        content: `
-          <div class="space-y-4 text-xs">
-            <div class="p-4 rounded-2xl bg-slate-900 text-white space-y-1">
-              <h4 class="font-black text-amber-400 text-sm">Real Email & SMS Gateway Setup</h4>
-              <p class="text-[11px] text-slate-300">
-                To dispatch real verification emails directly to faculty/aid inboxes and real SMS to mobile phones, enter your free API keys below.
-              </p>
-            </div>
+    async loadOrBootstrapUserProfile(fbUser) {
+      const ref = this.db.collection('users').doc(fbUser.uid);
+      const snap = await ref.get();
+      if (snap.exists) {
+        const profile = { id: snap.id, uid: snap.id, ...snap.data() };
+        if (profile.status === 'Inactive') {
+          throw new Error('Your account has been deactivated by the Dean of Academics.');
+        }
+        return profile;
+      }
 
-            <form id="form-gateway-cfg" class="space-y-4">
-              <!-- Email Configuration -->
-              <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-3">
-                <div class="flex items-center justify-between">
-                  <span class="font-black text-slate-900 text-xs">✉️ Real Email Gateway (EmailJS / Webhook)</span>
-                  <a href="https://www.emailjs.com" target="_blank" class="text-[11px] font-bold text-blue-700 hover:underline">Get Free EmailJS Account &rarr;</a>
-                </div>
-
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div>
-                    <label class="block font-bold text-slate-700 mb-1">EmailJS Public Key</label>
-                    <input type="text" id="cfg-emailjs-key" value="${cfg.emailjsPublicKey || ''}" placeholder="e.g. user_xxx..." class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-[11px]">
-                  </div>
-                  <div>
-                    <label class="block font-bold text-slate-700 mb-1">Service ID</label>
-                    <input type="text" id="cfg-emailjs-svc" value="${cfg.emailjsServiceId || ''}" placeholder="e.g. service_gmail" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-[11px]">
-                  </div>
-                  <div>
-                    <label class="block font-bold text-slate-700 mb-1">Template ID</label>
-                    <input type="text" id="cfg-emailjs-tpl" value="${cfg.emailjsTemplateId || ''}" placeholder="e.g. template_otp" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-[11px]">
-                  </div>
-                </div>
-
-                <div>
-                  <label class="block font-bold text-slate-700 mb-1">Or Custom Email Webhook / SMTP API URL (Optional)</label>
-                  <input type="url" id="cfg-email-webhook" value="${cfg.webhookEmailUrl || ''}" placeholder="https://your-api-domain.com/api/send-email" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-[11px]">
-                </div>
-              </div>
-
-              <!-- SMS Configuration -->
-              <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-3">
-                <div class="flex items-center justify-between">
-                  <span class="font-black text-slate-900 text-xs">📱 Real SMS Gateway (Fast2SMS for India / Twilio Global)</span>
-                  <div class="flex gap-3 text-[11px] font-bold">
-                    <a href="https://www.fast2sms.com" target="_blank" class="text-blue-700 hover:underline">Fast2SMS (India)</a>
-                    <span>&bull;</span>
-                    <a href="https://www.twilio.com" target="_blank" class="text-purple-700 hover:underline">Twilio (Global)</a>
-                  </div>
-                </div>
-
-                <div>
-                  <label class="block font-bold text-slate-700 mb-1">Fast2SMS API Key (Instant Free SMS in India)</label>
-                  <input type="text" id="cfg-fast2sms-key" value="${cfg.fast2smsApiKey || ''}" placeholder="Enter Fast2SMS API Key from fast2sms.com/dev/bulkV2" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-[11px]">
-                </div>
-
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-200">
-                  <div>
-                    <label class="block font-bold text-slate-700 mb-1">Twilio Account SID</label>
-                    <input type="text" id="cfg-twilio-sid" value="${cfg.twilioAccountSid || ''}" placeholder="ACxxxxxxxx..." class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-[11px]">
-                  </div>
-                  <div>
-                    <label class="block font-bold text-slate-700 mb-1">Twilio Auth Token</label>
-                    <input type="password" id="cfg-twilio-token" value="${cfg.twilioAuthToken || ''}" placeholder="••••••••" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-[11px]">
-                  </div>
-                  <div>
-                    <label class="block font-bold text-slate-700 mb-1">Twilio Sender Number</label>
-                    <input type="text" id="cfg-twilio-phone" value="${cfg.twilioFromPhone || ''}" placeholder="+1234567890" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-[11px]">
-                  </div>
-                </div>
-              </div>
-
-              <div class="pt-2 flex justify-between items-center">
-                <button type="button" id="btn-test-live-send" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-md">
-                  <span>⚡</span>
-                  <span>Test Live Email & SMS</span>
-                </button>
-                <div class="flex gap-3">
-                  <button type="button" onclick="window.Modal.close()" class="px-4 py-2 text-xs font-semibold text-slate-600">Cancel</button>
-                  <button type="submit" class="px-5 py-2 bg-[#0b2545] hover:bg-[#001733] text-white font-bold rounded-xl shadow-md">
-                    Save Gateway Settings
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        `
-      });
-
-      document.getElementById('form-gateway-cfg')?.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const newCfg = {
-          emailjsPublicKey: document.getElementById('cfg-emailjs-key').value.trim(),
-          emailjsServiceId: document.getElementById('cfg-emailjs-svc').value.trim(),
-          emailjsTemplateId: document.getElementById('cfg-emailjs-tpl').value.trim(),
-          webhookEmailUrl: document.getElementById('cfg-email-webhook').value.trim(),
-          fast2smsApiKey: document.getElementById('cfg-fast2sms-key').value.trim(),
-          twilioAccountSid: document.getElementById('cfg-twilio-sid').value.trim(),
-          twilioAuthToken: document.getElementById('cfg-twilio-token').value.trim(),
-          twilioFromPhone: document.getElementById('cfg-twilio-phone').value.trim()
+      // First-time bootstrap for the sole designated Dean account only
+      const deanEmail = String(window.DEAN_BOOTSTRAP_EMAIL || '').trim().toLowerCase();
+      const userEmail = String(fbUser.email || '').trim().toLowerCase();
+      if (deanEmail && userEmail === deanEmail) {
+        const deanProfile = {
+          id: fbUser.uid,
+          uid: fbUser.uid,
+          email: userEmail,
+          loginId: userEmail,
+          username: userEmail,
+          role: 'admin',
+          name: 'Prof (Dr) Sourabh Bhattacharya',
+          title: 'Dean of Academics, Professor',
+          department: 'DEP-OM',
+          phone: '+91 98201 10001',
+          avatar: 'SB',
+          linkedId: 'FAC-001',
+          status: 'Active',
+          createdAt: new Date().toISOString()
         };
-        LiveNotificationService.saveConfig(newCfg);
-        Modal.close();
-        Toast.success('Live SMS & Email Gateway configuration saved successfully!');
-        if (onDone) onDone();
+        await ref.set(deanProfile);
+        return deanProfile;
+      }
+
+      throw new Error('Your email is not provisioned for portal access. Please ask the Dean of Academics to activate your account.');
+    },
+
+    async seedInitialDataIfEmpty(deanProfile) {
+      if (!deanProfile || deanProfile.role !== 'admin') return;
+      const deptSnap = await this.db.collection('departments').limit(1).get();
+      if (!deptSnap.empty) return;
+
+      const batch = this.db.batch();
+      const queue = (col, items) => {
+        (items || []).forEach(item => {
+          if (!item || !item.id) return;
+          batch.set(this.db.collection(col).doc(String(item.id)), item);
+        });
+      };
+
+      queue('departments', InitialSeedData.departments);
+      queue('faculty', InitialSeedData.faculty);
+      queue('academicAids', InitialSeedData.academicAids);
+      queue('assignments', InitialSeedData.assignments);
+      queue('dailyWorkEntries', InitialSeedData.dailyWorkEntries);
+      queue('holidays', InitialSeedData.holidays);
+      queue('auditLogs', InitialSeedData.auditLogs);
+
+      batch.set(this.db.collection('auditLogs').doc('AUD-BOOTSTRAP-FB'), {
+        id: 'AUD-BOOTSTRAP-FB',
+        timestamp: new Date().toISOString(),
+        assignmentId: 'SYSTEM-SECURITY',
+        aidName: 'Institutional Database',
+        facultyName: 'ADMINISTRATION',
+        action: 'FIREBASE_INITIALIZED',
+        previousData: null,
+        newData: 'Portal migrated to Firebase Authentication and Cloud Firestore with role-based rules.',
+        reason: 'Production security hardening',
+        changedBy: `${deanProfile.name} (${deanProfile.email})`
       });
 
-      document.getElementById('btn-test-live-send')?.addEventListener('click', async () => {
-        const testOtp = Math.floor(100000 + Math.random() * 900000).toString();
-        Toast.info('Dispatching test email & SMS...');
-        
-        const emailRes = await LiveNotificationService.sendRealEmail('test@imthyderabad.edu.in', testOtp, 'Faculty Member');
-        const smsRes = await LiveNotificationService.sendRealSms('+919876543210', testOtp, 'Faculty Member');
+      await batch.commit();
+    },
 
-        let msg = `Test Results — Email: ${emailRes.liveSent ? '🟢 Sent Live' : 'ℹ️ ' + emailRes.reason} | SMS: ${smsRes.liveSent ? '🟢 Sent Live' : 'ℹ️ ' + smsRes.reason}`;
-        Toast.show(msg, emailRes.liveSent || smsRes.liveSent ? 'success' : 'info', 6000);
+    async loadDataForUser(profile) {
+      const readAll = async (col) => {
+        const snap = await this.db.collection(col).get();
+        return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      };
+
+      const [departments, faculty, academicAids, holidays] = await Promise.all([
+        readAll('departments'),
+        readAll('faculty'),
+        readAll('academicAids'),
+        readAll('holidays')
+      ]);
+
+      let assignments = [];
+      let dailyWorkEntries = [];
+      let auditLogs = [];
+      let users = [profile];
+
+      if (profile.role === 'admin') {
+        [assignments, dailyWorkEntries, auditLogs, users] = await Promise.all([
+          readAll('assignments'),
+          readAll('dailyWorkEntries'),
+          readAll('auditLogs'),
+          readAll('users')
+        ]);
+      } else if (profile.role === 'faculty' && profile.linkedId) {
+        const [asnSnap, workSnap] = await Promise.all([
+          this.db.collection('assignments').where('facultyId', '==', profile.linkedId).get(),
+          this.db.collection('dailyWorkEntries').where('facultyId', '==', profile.linkedId).get()
+        ]);
+        assignments = asnSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        dailyWorkEntries = workSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      } else if (profile.role === 'aid' && profile.linkedId) {
+        const [asnSnap, workSnap] = await Promise.all([
+          this.db.collection('assignments').where('aidId', '==', profile.linkedId).get(),
+          this.db.collection('dailyWorkEntries').where('aidId', '==', profile.linkedId).get()
+        ]);
+        assignments = asnSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        dailyWorkEntries = workSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      }
+
+      return { departments, faculty, academicAids, assignments, dailyWorkEntries, auditLogs, holidays, users };
+    },
+
+    saveDoc(collectionName, docId, payload, merge = false) {
+      if (!this.initialized || !this.db || !docId) return Promise.resolve();
+      const ref = this.db.collection(collectionName).doc(String(docId));
+      return ref.set(payload, merge ? { merge: true } : undefined).catch(err => {
+        console.error(`Firestore write failed (${collectionName}/${docId}):`, err);
+        Toast.error(`Cloud sync failed (${collectionName}): ${err.message || 'Permission denied'}`);
       });
+    },
+
+    async provisionUserAccount({ email, password, name, role, linkedId, department, phone, title, sendReset = false }) {
+      if (!this.init()) throw new Error(this.initError);
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      if (!cleanEmail) throw new Error('A valid email address is required.');
+
+      const provAuth = this._getProvisionerAuth();
+      const initialPassword = password && password.length >= 6 ? password : generateTempPassword();
+
+      let createdUid = null;
+      try {
+        const cred = await provAuth.createUserWithEmailAndPassword(cleanEmail, initialPassword);
+        createdUid = cred.user.uid;
+
+        const profile = {
+          id: createdUid,
+          uid: createdUid,
+          email: cleanEmail,
+          loginId: cleanEmail,
+          username: cleanEmail,
+          role,
+          name: name.trim(),
+          title: title || (role === 'faculty' ? 'Faculty Supervisor' : 'Academic Associate'),
+          department: department || 'DEP-OM',
+          phone: phone || '',
+          avatar: name.trim().split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase(),
+          linkedId,
+          status: 'Active',
+          createdAt: new Date().toISOString()
+        };
+
+        await this.db.collection('users').doc(createdUid).set(profile);
+        Storage.data.users = Storage.data.users.filter(u => u.id !== createdUid && u.linkedId !== linkedId);
+        Storage.data.users.push(profile);
+
+        if (sendReset) {
+          await this.sendPasswordReset(cleanEmail);
+        }
+
+        return { success: true, profile, sentReset: sendReset };
+      } finally {
+        try {
+          await provAuth.signOut();
+        } catch (e) {}
+      }
     }
   };
+  window.FirebaseService = FirebaseService;
 
   // =========================================================================
-  // 7. PASSWORD RESET MODAL & WORKFLOW (SMS & EMAIL OTP DUAL-CHANNEL)
+  // 7. PASSWORD RESET & CHANGE SERVICE (REAL FIREBASE AUTH)
   // =========================================================================
   const PasswordResetService = {
-    activeState: {
-      step: 1, // 1 = Lookup, 2 = Verify OTP, 3 = New Password
-      user: null,
-      generatedOtp: null,
-      deliveryChannel: 'both', // 'email', 'phone', 'both'
-      timerSeconds: 30,
-      timerInterval: null,
-      liveEmailStatus: null,
-      liveSmsStatus: null
-    },
-
-    openModal(prefillQuery = '') {
-      this.activeState = {
-        step: 1,
-        user: null,
-        generatedOtp: null,
-        deliveryChannel: 'both',
-        timerSeconds: 30,
-        timerInterval: null,
-        liveEmailStatus: null,
-        liveSmsStatus: null
-      };
-      this.renderStep1(prefillQuery);
-    },
-
-    renderStep1(prefillQuery = '') {
+    openForgotModal(prefillEmail = '') {
       Modal.open({
-        title: '🔐 Reset Password — Dual Channel OTP Verification',
+        title: '🔐 Reset Password via Email',
         size: 'md',
         content: `
           <div class="space-y-4 text-xs">
             <div class="p-4 rounded-2xl bg-blue-50/70 border border-blue-200 text-blue-900 leading-relaxed">
-              <p class="font-bold mb-1">Institutional Password Recovery</p>
-              <p>Enter your <strong>Login ID, Official Email, or Registered Phone Number</strong>. We will send a secure one-time verification code (OTP) via SMS and Email.</p>
+              <p class="font-bold mb-1">Secure Password Recovery</p>
+              <p>Enter your <strong>registered email address</strong>. Firebase will email a secure, single-use password reset link directly to your inbox.</p>
             </div>
 
-            <form id="form-reset-step1" class="space-y-3">
+            <form id="form-fb-reset" class="space-y-3">
               <div>
-                <label class="block font-bold text-slate-800 mb-1">Username or Email ID</label>
-                <input type="text" id="reset-query" value="${prefillQuery}" required placeholder="Enter Username or Email ID" class="w-full px-4 py-3 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-700 focus:outline-none font-medium">
+                <label class="block font-bold text-slate-800 mb-1">Registered Email Address</label>
+                <input type="email" id="reset-email-input" value="${escapeHtml(prefillEmail)}" required placeholder="you@imthyderabad.edu.in" class="w-full px-4 py-3 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-700 focus:outline-none font-medium">
               </div>
 
-              <div id="reset-step1-feedback" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold"></div>
+              <div id="reset-feedback" class="hidden p-3 rounded-xl text-[11px] font-semibold"></div>
+
+              <div class="pt-2 flex justify-end gap-2">
+                <button type="button" onclick="window.Modal.close()" class="px-4 py-2.5 text-xs font-semibold text-slate-600">Cancel</button>
+                <button type="submit" id="btn-submit-reset" class="px-5 py-2.5 bg-[#0b2545] hover:bg-[#001733] text-white font-bold rounded-xl shadow-md">
+                  Send Reset Link &rarr;
+                </button>
+              </div>
+            </form>
+          </div>
+        `
+      });
+
+      document.getElementById('form-fb-reset')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const email = document.getElementById('reset-email-input').value.trim();
+        const feedback = document.getElementById('reset-feedback');
+        const btn = document.getElementById('btn-submit-reset');
+
+        btn.disabled = true;
+        btn.textContent = 'Sending...';
+        try {
+          await FirebaseService.sendPasswordReset(email);
+          if (feedback) {
+            feedback.className = 'p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-semibold';
+            feedback.textContent = 'If an account exists for that email, a secure password reset link has been sent. Check your inbox (and spam folder).';
+          }
+          Toast.success('Password reset email requested.');
+        } catch (err) {
+          if (feedback) {
+            feedback.className = 'p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold';
+            feedback.textContent = FirebaseService.friendlyAuthError(err);
+          }
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Send Reset Link →';
+        }
+      });
+    },
+
+    openChangePasswordModal() {
+      const fbUser = FirebaseService.auth && FirebaseService.auth.currentUser;
+      const emailDisplay = fbUser ? escapeHtml(fbUser.email) : '';
+
+      Modal.open({
+        title: '🔑 Change Account Password',
+        size: 'md',
+        content: `
+          <div class="space-y-4 text-xs">
+            <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-slate-700">
+              Updating password for <strong>${emailDisplay}</strong>. You must confirm your current password first.
+            </div>
+
+            <form id="form-change-password" class="space-y-3">
+              <div>
+                <label class="block font-bold text-slate-800 mb-1">Current Password</label>
+                <input type="password" id="input-current-pass" required placeholder="Enter current password" class="w-full px-4 py-3 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-700 focus:outline-none">
+              </div>
+
+              <div>
+                <label class="block font-bold text-slate-800 mb-1">New Password (min. 8 characters)</label>
+                <input type="password" id="input-new-pass" required minlength="8" placeholder="Choose a strong password" class="w-full px-4 py-3 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-700 focus:outline-none">
+              </div>
+
+              <div>
+                <label class="block font-bold text-slate-800 mb-1">Confirm New Password</label>
+                <input type="password" id="input-confirm-pass" required minlength="8" placeholder="Re-enter new password" class="w-full px-4 py-3 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-700 focus:outline-none">
+              </div>
+
+              <div id="change-pass-error" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-bold text-[11px]"></div>
 
               <div class="pt-2 flex justify-between items-center">
-                <button type="button" id="btn-open-gateway-cfg" class="text-xs font-bold text-blue-700 hover:text-blue-900 flex items-center gap-1">
-                  <span>⚙️</span>
-                  <span>Gateway Settings (Live SMS / Email)</span>
-                </button>
+                <button type="button" id="btn-switch-to-reset" class="text-blue-700 hover:underline font-bold">Send reset email instead</button>
                 <div class="flex gap-2">
                   <button type="button" onclick="window.Modal.close()" class="px-4 py-2.5 text-xs font-semibold text-slate-600">Cancel</button>
-                  <button type="submit" class="px-5 py-2.5 bg-[#0b2545] hover:bg-[#001733] text-white font-bold rounded-xl shadow-md flex items-center gap-1.5">
-                    <span>Verify Identity</span>
-                    <span>&rarr;</span>
+                  <button type="submit" id="btn-save-new-pass" class="px-5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl shadow-md">
+                    Update Password
                   </button>
                 </div>
               </div>
@@ -1906,301 +1658,60 @@
         `
       });
 
-      document.getElementById('btn-open-gateway-cfg')?.addEventListener('click', () => {
-        LiveNotificationService.openSettingsModal();
+      document.getElementById('btn-switch-to-reset')?.addEventListener('click', () => {
+        this.openForgotModal(fbUser ? fbUser.email : '');
       });
 
-      document.getElementById('form-reset-step1')?.addEventListener('submit', (e) => {
+      document.getElementById('form-change-password')?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const query = document.getElementById('reset-query').value.trim();
-        const user = Storage.findUserForPasswordReset(query);
-        const feedback = document.getElementById('reset-step1-feedback');
+        const curr = document.getElementById('input-current-pass').value;
+        const p1 = document.getElementById('input-new-pass').value;
+        const p2 = document.getElementById('input-confirm-pass').value;
+        const errBox = document.getElementById('change-pass-error');
+        const btn = document.getElementById('btn-save-new-pass');
 
-        if (!user) {
-          if (feedback) {
-            feedback.classList.remove('hidden');
-            feedback.textContent = 'Account not found. Please enter a valid IMT Login ID, registered Email, or Phone Number.';
-          }
-          return;
-        }
-
-        this.activeState.user = user;
-        this.renderChannelSelection();
-      });
-    },
-
-    renderChannelSelection() {
-      const { user } = this.activeState;
-      const maskedEmail = Calculations.maskEmail(user.email);
-      const maskedPhone = Calculations.maskPhone(user.phone);
-
-      Modal.open({
-        title: `🔐 Send OTP to ${user.name}`,
-        size: 'md',
-        content: `
-          <div class="space-y-4 text-xs">
-            <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-center gap-3">
-              <div class="w-10 h-10 rounded-full bg-blue-900 text-white font-bold flex items-center justify-center text-sm">
-                ${user.avatar || 'U'}
-              </div>
-              <div>
-                <h4 class="font-black text-slate-900 text-sm">${user.name}</h4>
-                <p class="text-slate-500 font-medium">${user.title || user.role.toUpperCase()} &bull; ${user.loginId}</p>
-              </div>
-            </div>
-
-            <div>
-              <label class="block font-bold text-slate-800 mb-2">Select OTP Delivery Method:</label>
-              <div class="space-y-2">
-                <label class="flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 hover:border-blue-500 bg-white cursor-pointer transition-colors">
-                  <input type="radio" name="otp-channel" value="both" checked class="text-blue-900 focus:ring-blue-700">
-                  <div>
-                    <div class="font-bold text-slate-900">📱 + ✉️ Both Mobile SMS & Email (Recommended)</div>
-                    <div class="text-[11px] text-slate-500">SMS: <strong>${maskedPhone}</strong> &bull; Email: <strong>${maskedEmail}</strong></div>
-                  </div>
-                </label>
-
-                <label class="flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 hover:border-blue-500 bg-white cursor-pointer transition-colors">
-                  <input type="radio" name="otp-channel" value="phone" class="text-blue-900 focus:ring-blue-700">
-                  <div>
-                    <div class="font-bold text-slate-900">📱 Mobile Phone SMS Only</div>
-                    <div class="text-[11px] text-slate-500">Sends 6-digit OTP code via SMS to <strong>${maskedPhone}</strong></div>
-                  </div>
-                </label>
-
-                <label class="flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 hover:border-blue-500 bg-white cursor-pointer transition-colors">
-                  <input type="radio" name="otp-channel" value="email" class="text-blue-900 focus:ring-blue-700">
-                  <div>
-                    <div class="font-bold text-slate-900">✉️ Email Only</div>
-                    <div class="text-[11px] text-slate-500">Sends 6-digit OTP code directly to email inbox</div>
-                  </div>
-                </label>
-              </div>
-            </div>
-
-            <div class="space-y-3 pt-2 border-t border-slate-100">
-              <div>
-                <label class="block font-bold text-slate-700 mb-1">Destination Email Address</label>
-                <input type="email" id="dest-email-input" value="${user.email}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-xs focus:ring-2 focus:ring-blue-700">
-                <span class="text-[10px] text-slate-400">You can edit this to your email to test instant inbox delivery</span>
-              </div>
-              <div>
-                <label class="block font-bold text-slate-700 mb-1">Destination Mobile Phone Number</label>
-                <input type="tel" id="dest-phone-input" value="${user.phone}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-xs focus:ring-2 focus:ring-blue-700">
-              </div>
-            </div>
-
-            <div class="pt-2 flex justify-between items-center">
-              <button type="button" id="btn-back-step1" class="text-xs font-bold text-slate-500 hover:text-slate-800">&larr; Back</button>
-              <button type="button" id="btn-send-otp" class="px-5 py-2.5 bg-[#0b2545] hover:bg-[#001733] text-white font-bold rounded-xl shadow-md flex items-center gap-2">
-                <span>Send 6-Digit OTP</span>
-                <span>📲</span>
-              </button>
-            </div>
-          </div>
-        `
-      });
-
-      document.getElementById('btn-back-step1')?.addEventListener('click', () => this.renderStep1(user.loginId));
-      document.getElementById('btn-send-otp')?.addEventListener('click', () => {
-        const channel = document.querySelector('input[name="otp-channel"]:checked')?.value || 'both';
-        const customEmail = document.getElementById('dest-email-input')?.value.trim();
-        const customPhone = document.getElementById('dest-phone-input')?.value.trim();
-        if (customEmail) this.activeState.user.email = customEmail;
-        if (customPhone) this.activeState.user.phone = customPhone;
-        this.activeState.deliveryChannel = channel;
-        this.generateAndDispatchOtp();
-      });
-    },
-
-    async generateAndDispatchOtp() {
-      // Generate 6-digit OTP
-      const otp = Math.floor(100000 + Math.random() * 900000).toString();
-      this.activeState.generatedOtp = otp;
-      this.activeState.step = 2;
-
-      const { user, deliveryChannel } = this.activeState;
-      const targetEmail = user.email;
-      const targetPhone = user.phone;
-
-      const targetDesc = deliveryChannel === 'both' ? `SMS (${targetPhone}) and Email (${targetEmail})` :
-        deliveryChannel === 'phone' ? `SMS (${targetPhone})` : `Email (${targetEmail})`;
-
-      Toast.info(`Sending 6-digit OTP code to ${targetDesc}...`);
-
-      // Trigger Real Live Email Dispatch
-      if (deliveryChannel === 'both' || deliveryChannel === 'email') {
-        LiveNotificationService.sendRealEmail(targetEmail, otp, user.name).then(res => {
-          this.activeState.liveEmailStatus = res;
-          if (res.liveSent) {
-            Toast.success(`Live OTP email delivered to ${targetEmail}! Check your inbox.`);
-          } else {
-            Toast.error(`Email delivery: ${res.reason || 'Failed to dispatch'}`);
-          }
-        });
-      }
-
-      // Trigger Real Live SMS Dispatch
-      if (deliveryChannel === 'both' || deliveryChannel === 'phone') {
-        LiveNotificationService.sendRealSms(targetPhone, otp, user.name).then(res => {
-          this.activeState.liveSmsStatus = res;
-          if (res.liveSent) {
-            Toast.success(`Live SMS delivered to ${targetPhone}!`);
-          } else {
-            console.log('SMS status:', res.reason);
-          }
-        });
-      }
-
-      this.renderOtpVerification(targetDesc);
-    },
-
-    renderOtpVerification(targetDesc) {
-      const { user } = this.activeState;
-
-      Modal.open({
-        title: '🔑 Enter Verification Code (OTP)',
-        size: 'md',
-        content: `
-          <div class="space-y-4 text-xs">
-            
-            <div class="p-4 rounded-2xl bg-blue-50/70 border border-blue-200 text-blue-950 space-y-1">
-              <div class="flex items-center justify-between">
-                <span class="font-bold flex items-center gap-1.5 text-xs text-blue-900">
-                  <span>📲</span>
-                  <span>Verification Code Dispatched</span>
-                </span>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-200/80 text-blue-900">Valid 10 mins</span>
-              </div>
-              <p class="text-[11px] text-slate-600 leading-relaxed pt-1">
-                A 6-digit OTP has been dispatched to <strong>${targetDesc}</strong> for <strong>${user.name}</strong>. Please check your SMS or email inbox and enter the code below.
-              </p>
-            </div>
-
-            <form id="form-verify-otp" class="space-y-4">
-              <div>
-                <label class="block font-bold text-slate-800 text-center mb-2">Enter 6-Digit OTP Code</label>
-                <div class="flex justify-center gap-2">
-                  <input type="text" id="otp-input-full" maxlength="6" autofocus placeholder="• • • • • •" value="" required class="w-48 text-center px-4 py-3 text-xl font-mono font-black tracking-widest rounded-2xl border-2 border-blue-600 bg-white focus:ring-4 focus:ring-blue-100 focus:outline-none">
-                </div>
-              </div>
-
-              <div id="otp-error" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-center font-bold text-[11px]"></div>
-
-              <div class="flex items-center justify-between text-xs pt-1">
-                <button type="button" id="btn-resend-otp" class="text-blue-800 hover:underline font-bold">Resend OTP Code</button>
-                <button type="button" id="btn-change-channel" class="text-slate-500 hover:text-slate-800">Change Phone/Email</button>
-              </div>
-
-              <button type="submit" class="w-full py-3 bg-[#0b2545] hover:bg-[#001733] text-white font-bold rounded-xl shadow-md text-xs">
-                Verify OTP & Continue &rarr;
-              </button>
-            </form>
-          </div>
-        `
-      });
-
-      document.getElementById('btn-change-channel')?.addEventListener('click', () => this.renderChannelSelection());
-      document.getElementById('btn-resend-otp')?.addEventListener('click', () => {
-        this.generateAndDispatchOtp();
-      });
-
-      document.getElementById('form-verify-otp')?.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const entered = document.getElementById('otp-input-full').value.trim();
-        const errBox = document.getElementById('otp-error');
-
-        if (entered !== this.activeState.generatedOtp) {
+        const showErr = (msg) => {
           if (errBox) {
             errBox.classList.remove('hidden');
-            errBox.textContent = 'Invalid OTP code. Please check your SMS / Email and enter the 6-digit code again.';
+            errBox.textContent = msg;
           }
-          return;
-        }
+        };
 
-        this.renderNewPasswordStep();
+        if (p1.length < 8) return showErr('New password must be at least 8 characters long.');
+        if (p1 !== p2) return showErr('New passwords do not match.');
+
+        btn.disabled = true;
+        btn.textContent = 'Updating...';
+        try {
+          await FirebaseService.changePassword(curr, p1);
+          Storage.logAudit({
+            assignmentId: 'SECURITY-PWD-CHANGE',
+            aidName: window.App?.currentUser?.name || 'User',
+            facultyName: (window.App?.currentUser?.role || '').toUpperCase(),
+            action: 'PASSWORD_CHANGED',
+            previousData: 'Verified current password',
+            newData: 'Password updated in Firebase Auth',
+            reason: 'Self-service authenticated password change',
+            changedBy: `${window.App?.currentUser?.name || ''} (${fbUser?.email || ''})`
+          });
+          Modal.close();
+          Toast.success('Password updated successfully!');
+        } catch (err) {
+          showErr(FirebaseService.friendlyAuthError(err));
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Update Password';
+        }
       });
     },
 
-    renderNewPasswordStep() {
-      const { user } = this.activeState;
-
-      Modal.open({
-        title: `🔒 Set New Password for ${user.name}`,
-        size: 'md',
-        content: `
-          <div class="space-y-4 text-xs">
-            <div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 leading-relaxed">
-              <p class="font-bold">✓ Identity Successfully Verified via OTP!</p>
-              <p class="text-[11px] text-emerald-800">Please choose a new password for account <strong>${user.loginId}</strong>.</p>
-            </div>
-
-            <form id="form-new-password" class="space-y-3">
-              <div>
-                <label class="block font-bold text-slate-800 mb-1">New Password</label>
-                <div class="relative">
-                  <input type="password" id="input-new-pass" required placeholder="Minimum 6 characters" class="w-full px-4 py-3 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-700 focus:outline-none font-medium pr-10">
-                  <button type="button" id="toggle-pass-1" class="absolute right-3 top-3 text-slate-400 hover:text-slate-700">👁️</button>
-                </div>
-              </div>
-
-              <div>
-                <label class="block font-bold text-slate-800 mb-1">Confirm New Password</label>
-                <div class="relative">
-                  <input type="password" id="input-confirm-pass" required placeholder="Re-enter new password" class="w-full px-4 py-3 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-700 focus:outline-none font-medium pr-10">
-                  <button type="button" id="toggle-pass-2" class="absolute right-3 top-3 text-slate-400 hover:text-slate-700">👁️</button>
-                </div>
-              </div>
-
-              <div id="new-pass-error" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-bold text-[11px]"></div>
-
-              <div class="pt-2 flex justify-end gap-3">
-                <button type="submit" class="w-full py-3 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl shadow-md text-xs">
-                  Update Password & Sign In &rarr;
-                </button>
-              </div>
-            </form>
-          </div>
-        `
-      });
-
-      const toggle1 = document.getElementById('toggle-pass-1');
-      const pass1 = document.getElementById('input-new-pass');
-      toggle1?.addEventListener('click', () => {
-        pass1.type = pass1.type === 'password' ? 'text' : 'password';
-      });
-
-      const toggle2 = document.getElementById('toggle-pass-2');
-      const pass2 = document.getElementById('input-confirm-pass');
-      toggle2?.addEventListener('click', () => {
-        pass2.type = pass2.type === 'password' ? 'text' : 'password';
-      });
-
-      document.getElementById('form-new-password')?.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const p1 = pass1.value;
-        const p2 = pass2.value;
-        const errBox = document.getElementById('new-pass-error');
-
-        if (p1.length < 4) {
-          if (errBox) { errBox.classList.remove('hidden'); errBox.textContent = 'Password must be at least 4 characters long.'; }
-          return;
-        }
-
-        if (p1 !== p2) {
-          if (errBox) { errBox.classList.remove('hidden'); errBox.textContent = 'Passwords do not match. Please verify.'; }
-          return;
-        }
-
-        const res = Storage.resetPasswordWithOtp(user.id, p1, this.activeState.deliveryChannel);
-        if (res.success) {
-          Modal.close();
-          Toast.success('Password updated successfully! Signing you in...');
-          if (window.App) {
-            window.App.login(res.user);
-          }
-        }
-      });
+    // Kept as safe alias for any legacy callers
+    openModal(prefillEmail = '') {
+      if (FirebaseService.auth && FirebaseService.auth.currentUser) {
+        this.openChangePasswordModal();
+      } else {
+        this.openForgotModal(prefillEmail);
+      }
     }
   };
 
@@ -2239,8 +1750,8 @@
 
                 <form id="form-login" class="space-y-4">
                   <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1.5">Username or Email ID</label>
-                    <input type="text" id="login-username" required placeholder="Enter Username or Email ID" class="w-full px-4 py-3 text-xs rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-700 focus:outline-none font-medium">
+                    <label class="block text-xs font-bold text-slate-700 mb-1.5">Registered Email Address</label>
+                    <input type="email" id="login-username" required autocomplete="email" placeholder="name@imthyderabad.edu.in" class="w-full px-4 py-3 text-xs rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-700 focus:outline-none font-medium">
                   </div>
 
                   <div>
@@ -2250,8 +1761,10 @@
                         Forgot Password?
                       </button>
                     </div>
-                    <input type="password" id="login-password" required placeholder="••••••••" class="w-full px-4 py-3 text-xs rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-700 focus:outline-none font-medium">
+                    <input type="password" id="login-password" required autocomplete="current-password" placeholder="••••••••" class="w-full px-4 py-3 text-xs rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-700 focus:outline-none font-medium">
                   </div>
+
+                  <div id="login-error" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold"></div>
 
                   <div class="flex items-center justify-between text-xs py-1">
                     <label class="flex items-center gap-2 text-slate-600 cursor-pointer">
@@ -2260,14 +1773,14 @@
                     </label>
                   </div>
 
-                  <button type="submit" class="w-full py-3.5 bg-[#0b2545] hover:bg-[#001733] text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center justify-center">
+                  <button type="submit" id="btn-login-submit" class="w-full py-3.5 bg-[#0b2545] hover:bg-[#001733] text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center justify-center">
                     <span>Sign In</span>
                   </button>
                 </form>
 
                 <div class="mt-8 pt-6 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
-                  <span>🔒 OTP Secured Gateway</span>
-                  <button type="button" id="btn-quick-reset" class="text-blue-700 font-bold hover:underline">Reset via Phone / Email OTP</button>
+                  <span>🔒 Secured by Firebase Auth</span>
+                  <button type="button" id="btn-quick-reset" class="text-blue-700 font-bold hover:underline">Reset Password via Email</button>
                 </div>
               </div>
             </div>
@@ -2277,24 +1790,49 @@
       `;
     },
 
-    attachEvents(onLoginSuccess) {
-      document.getElementById('form-login')?.addEventListener('submit', (e) => {
+    attachEvents() {
+      document.getElementById('form-login')?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const u = document.getElementById('login-username').value;
-        const p = document.getElementById('login-password').value;
-        const user = Storage.authenticate(u, p);
-        if (user) onLoginSuccess(user);
-        else Toast.error('Invalid credentials. Please verify your login ID and password or click "Forgot Password?".');
+        const email = document.getElementById('login-username').value.trim();
+        const password = document.getElementById('login-password').value;
+        const rememberMe = !!document.getElementById('remember-me')?.checked;
+        const errBox = document.getElementById('login-error');
+        const btn = document.getElementById('btn-login-submit');
+
+        if (errBox) {
+          errBox.classList.add('hidden');
+          errBox.textContent = '';
+        }
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = 'Signing in...';
+        }
+
+        try {
+          await FirebaseService.signIn(email, password, rememberMe);
+          // onAuthStateChanged in App handles profile verification & cloud load
+        } catch (err) {
+          const msg = FirebaseService.friendlyAuthError(err);
+          if (errBox) {
+            errBox.textContent = msg;
+            errBox.classList.remove('hidden');
+          }
+          Toast.error(msg);
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = 'Sign In';
+          }
+        }
       });
 
       document.getElementById('btn-forgot-password')?.addEventListener('click', () => {
         const prefill = document.getElementById('login-username')?.value || '';
-        PasswordResetService.openModal(prefill);
+        PasswordResetService.openForgotModal(prefill);
       });
 
       document.getElementById('btn-quick-reset')?.addEventListener('click', () => {
         const prefill = document.getElementById('login-username')?.value || '';
-        PasswordResetService.openModal(prefill);
+        PasswordResetService.openForgotModal(prefill);
       });
     }
   };
@@ -2367,9 +1905,7 @@
       });
 
       document.getElementById('btn-change-pwd')?.addEventListener('click', () => {
-        if (currentUser) {
-          PasswordResetService.openModal(currentUser.loginId);
-        }
+        PasswordResetService.openChangePasswordModal();
       });
 
       document.getElementById('mobile-sidebar-toggle')?.addEventListener('click', () => {
@@ -2384,8 +1920,8 @@
       const adminLinks = [
         { id: 'admin/dashboard', label: 'Dean Dashboard', icon: '📊' },
         { id: 'admin/assignments', label: 'All Assignments', icon: '🔄', badge: `${badgeCounts.activeAssignments || 0} Active` },
-        { id: 'admin/aids', label: 'Academic Associates', icon: '👥', badge: `${InitialSeedData.academicAids.length} Associates` },
-        { id: 'admin/faculty', label: 'Faculty Directory', icon: '🎓', badge: `${InitialSeedData.faculty.length} Faculty` },
+        { id: 'admin/aids', label: 'Academic Associates', icon: '👥', badge: `${Storage.getAcademicAids(false).length} Associates` },
+        { id: 'admin/faculty', label: 'Faculty Directory', icon: '🎓', badge: `${Storage.getFaculty(false).length} Faculty` },
         { id: 'admin/daily-work', label: 'Daily Work Logs', icon: '📝' },
         { id: 'admin/workload', label: 'Workload & Overlaps', icon: '⚖️', badge: badgeCounts.overlappingCount > 0 ? `${badgeCounts.overlappingCount} Overlap` : null, badgeClass: 'bg-amber-100 text-amber-800' },
         { id: 'admin/reports', label: 'Reports & Exports', icon: '📈' },
@@ -2438,7 +1974,7 @@
             <div class="bg-slate-800/60 rounded-xl p-3 border border-slate-700/80 text-[11px] text-slate-400">
               <div class="text-slate-300 font-bold mb-0.5">Dean Allocation Engine</div>
               <div>Authority: <strong class="text-amber-400">Exclusive 🔒</strong></div>
-              <div>Dual OTP Reset: <strong class="text-emerald-400">Active 📱✉️</strong></div>
+              <div>Firebase Auth: <strong class="text-emerald-400">Active 🔒</strong></div>
             </div>
           </div>
         </aside>
@@ -2919,14 +2455,18 @@
                 <input type="date" id="newaid-date" value="${today}" class="w-full px-3 py-2.5 rounded-xl border border-slate-300">
               </div>
               <div>
-                <label class="block font-bold text-slate-800 mb-1">Initial Password</label>
-                <input type="text" id="newaid-pass" value="aid123" placeholder="Default: aid123" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono">
+                <label class="block font-bold text-slate-800 mb-1">Temporary Password (optional)</label>
+                <input type="password" id="newaid-pass" minlength="6" placeholder="Leave blank to auto-generate & email reset link" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono">
               </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-[11px]">
+              A real <strong>Firebase Auth login</strong> will be created for this email. If you leave the password blank, a strong random password is generated and Firebase emails a secure password-setup link.
             </div>
 
             <div class="pt-2 flex justify-end gap-3">
               <button type="button" onclick="window.Modal.close()" class="px-4 py-2 text-xs font-semibold text-slate-600">Cancel</button>
-              <button type="submit" class="px-5 py-2.5 bg-[#0b2545] hover:bg-[#001733] text-white font-bold rounded-xl shadow-md">
+              <button type="submit" id="btn-create-aid-submit" class="px-5 py-2.5 bg-[#0b2545] hover:bg-[#001733] text-white font-bold rounded-xl shadow-md">
                 Enroll Academic Associate &rarr;
               </button>
             </div>
@@ -2934,35 +2474,63 @@
         `
       });
 
-      document.getElementById('form-create-aid')?.addEventListener('submit', (e) => {
+      document.getElementById('form-create-aid')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const name = document.getElementById('newaid-name').value.trim();
         const departmentId = document.getElementById('newaid-dept').value;
-        const email = document.getElementById('newaid-email').value.trim();
+        const email = document.getElementById('newaid-email').value.trim().toLowerCase();
         const phone = document.getElementById('newaid-phone').value.trim();
         const qualifications = document.getElementById('newaid-qual').value.trim();
         const dateJoined = document.getElementById('newaid-date').value;
-        const password = document.getElementById('newaid-pass').value.trim() || 'aid123';
+        const password = document.getElementById('newaid-pass').value.trim();
+        const btn = document.getElementById('btn-create-aid-submit');
 
         if (!name || !email || !phone) {
           Toast.error('Please fill in all mandatory fields.');
           return;
         }
+        if (password && password.length < 6) {
+          Toast.error('Password must be at least 6 characters long.');
+          return;
+        }
 
-        const res = Storage.createAcademicAid({
-          name,
-          departmentId,
-          email,
-          phone,
-          qualifications,
-          dateJoined,
-          password
-        }, currentUser);
+        btn.disabled = true;
+        btn.textContent = 'Enrolling...';
+        try {
+          const res = Storage.createAcademicAid({
+            name,
+            departmentId,
+            email,
+            phone,
+            qualifications,
+            dateJoined
+          }, currentUser);
 
-        if (res.success) {
-          Modal.close();
-          Toast.success(`Academic Associate "${name}" registered successfully! Login: ${res.user.loginId}`);
-          onDone();
+          if (res.success) {
+            try {
+              await FirebaseService.provisionUserAccount({
+                email,
+                password: password || null,
+                name,
+                role: 'aid',
+                linkedId: res.aid.id,
+                department: departmentId,
+                phone,
+                title: `Academic Associate (${res.aid.aidCode})`,
+                sendReset: !password
+              });
+              Toast.success(password
+                ? `Enrolled "${name}" with active login (${email}).`
+                : `Enrolled "${name}"! Password setup email sent to ${email}.`);
+            } catch (authErr) {
+              Toast.warning(`Profile saved for "${name}", but login creation failed: ${FirebaseService.friendlyAuthError(authErr)}`);
+            }
+            Modal.close();
+            onDone();
+          }
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Enroll Academic Associate →';
         }
       });
     },
@@ -2971,6 +2539,7 @@
       const aid = Storage.getAcademicAidById(aidId, true);
       if (!aid) return;
       const departments = Storage.getDepartments();
+      const linkedUser = (Storage.data.users || []).find(u => u.linkedId === aidId);
 
       Modal.open({
         title: `✏️ Edit Academic Associate Details — ${aid.name} (${aid.aidCode})`,
@@ -2980,7 +2549,7 @@
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label class="block font-bold text-slate-800 mb-1">Full Name *</label>
-                <input type="text" id="editaid-name" value="${aid.name}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-bold">
+                <input type="text" id="editaid-name" value="${escapeHtml(aid.name)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-bold">
               </div>
               <div>
                 <label class="block font-bold text-slate-800 mb-1">Department / Area *</label>
@@ -2993,18 +2562,18 @@
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label class="block font-bold text-slate-800 mb-1">Official Email Address *</label>
-                <input type="email" id="editaid-email" value="${aid.email}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono">
+                <input type="email" id="editaid-email" value="${escapeHtml(aid.email)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono">
               </div>
               <div>
-                <label class="block font-bold text-slate-800 mb-1">Registered Phone (for SMS/OTP) *</label>
-                <input type="tel" id="editaid-phone" value="${aid.phone}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono">
+                <label class="block font-bold text-slate-800 mb-1">Registered Phone *</label>
+                <input type="tel" id="editaid-phone" value="${escapeHtml(aid.phone)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono">
               </div>
             </div>
 
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label class="block font-bold text-slate-800 mb-1">Qualifications</label>
-                <input type="text" id="editaid-qual" value="${aid.qualifications || ''}" class="w-full px-3 py-2.5 rounded-xl border border-slate-300">
+                <input type="text" id="editaid-qual" value="${escapeHtml(aid.qualifications || '')}" class="w-full px-3 py-2.5 rounded-xl border border-slate-300">
               </div>
               <div>
                 <label class="block font-bold text-slate-800 mb-1">Status</label>
@@ -3014,10 +2583,17 @@
                   <option value="Inactive" ${aid.status === 'Inactive' ? 'selected' : ''}>Inactive</option>
                 </select>
               </div>
+            </div>
+
+            <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <label class="block font-bold text-slate-800 mb-1">Reset Password (Optional)</label>
-                <input type="text" id="editaid-newpass" placeholder="Leave blank to keep" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono">
+                <div class="font-bold text-slate-900">Portal Login Status: ${linkedUser ? '<span class="text-emerald-700">✓ Active Firebase Account</span>' : '<span class="text-amber-700">Not Provisioned Yet</span>'}</div>
+                <div class="text-[11px] text-slate-500">${linkedUser ? `Signed up as ${escapeHtml(linkedUser.email)}` : 'Create a Firebase login to send this associate a secure password setup link.'}</div>
               </div>
+              ${linkedUser
+                ? `<button type="button" id="btn-aid-send-reset" class="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-900 font-bold rounded-xl border border-blue-200">✉️ Send Reset Email</button>`
+                : `<button type="button" id="btn-aid-provision" class="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl">🔑 Create Login & Invite</button>`
+              }
             </div>
 
             <div class="pt-2 flex justify-between items-center">
@@ -3033,10 +2609,44 @@
         `
       });
 
+      document.getElementById('btn-aid-send-reset')?.addEventListener('click', async () => {
+        try {
+          await FirebaseService.sendPasswordReset(linkedUser.email);
+          Toast.success(`Password reset link sent to ${linkedUser.email}!`);
+        } catch (err) {
+          Toast.error(FirebaseService.friendlyAuthError(err));
+        }
+      });
+
+      document.getElementById('btn-aid-provision')?.addEventListener('click', async () => {
+        const email = document.getElementById('editaid-email').value.trim().toLowerCase();
+        const phone = document.getElementById('editaid-phone').value.trim();
+        const name = document.getElementById('editaid-name').value.trim();
+        const dept = document.getElementById('editaid-dept').value;
+        try {
+          await FirebaseService.provisionUserAccount({
+            email,
+            password: null,
+            name,
+            role: 'aid',
+            linkedId: aid.id,
+            department: dept,
+            phone,
+            title: `Academic Associate (${aid.aidCode})`,
+            sendReset: true
+          });
+          Toast.success(`Login created! Password setup email sent to ${email}.`);
+          Modal.close();
+          onDone();
+        } catch (err) {
+          Toast.error(FirebaseService.friendlyAuthError(err));
+        }
+      });
+
       document.getElementById('btn-deact-aid')?.addEventListener('click', () => {
         Modal.confirm({
           title: `Deactivate ${aid.name}?`,
-          message: 'This will set the status of this Academic Associate to Inactive. Existing historical records will remain preserved.',
+          message: 'This will set the status of this Academic Associate to Inactive and block portal sign-in. Historical records remain preserved.',
           confirmText: 'Deactivate',
           onConfirm: () => {
             Storage.deleteAcademicAid(aid.id, currentUser);
@@ -3054,7 +2664,6 @@
         const phone = document.getElementById('editaid-phone').value.trim();
         const qualifications = document.getElementById('editaid-qual').value.trim();
         const status = document.getElementById('editaid-status').value;
-        const newPassword = document.getElementById('editaid-newpass').value.trim();
 
         const res = Storage.updateAcademicAid(aid.id, {
           name,
@@ -3062,8 +2671,7 @@
           email,
           phone,
           qualifications,
-          status,
-          newPassword
+          status
         }, currentUser);
 
         if (res.success) {
@@ -3209,42 +2817,126 @@
   const FacultyDeanView = {
     render() {
       const list = Storage.getFaculty(true);
+      const userByLinked = new Map((Storage.data.users || []).map(u => [u.linkedId, u]));
       return `
         <div class="space-y-6">
           <div class="bg-white rounded-3xl p-6 border border-slate-200 shadow-2xs">
             <h2 class="text-2xl font-black text-slate-900 tracking-tight">Faculty Directory (${list.length} Faculty Members)</h2>
+            <p class="text-xs text-slate-500 mt-1">Click <strong>Create Login</strong> to activate a faculty member's secure Firebase Auth account and email them a password setup link.</p>
           </div>
 
-          <div class="bg-white rounded-3xl border border-slate-200 shadow-2xs overflow-hidden">
+          <div class="bg-white rounded-3xl border border-slate-200 shadow-2xs overflow-x-auto">
             <table class="w-full text-left text-xs">
               <thead>
                 <tr class="bg-slate-100 text-slate-600 font-bold uppercase text-[10px]">
                   <th class="py-3 px-4">Faculty Member</th>
                   <th class="py-3 px-4">Academic Area</th>
-                  <th class="py-3 px-4">Designation</th>
                   <th class="py-3 px-4">Official Email</th>
-                  <th class="py-3 px-4">Phone / OTP</th>
-                  <th class="py-3 px-4">Active Assigned Associates</th>
+                  <th class="py-3 px-4">Active Associates</th>
+                  <th class="py-3 px-4">Account Access</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100">
-                ${list.map(f => `
+                ${list.map(f => {
+                  const u = userByLinked.get(f.id);
+                  return `
                   <tr class="hover:bg-slate-50">
-                    <td class="py-3.5 px-4 font-bold text-slate-900">${f.name}</td>
-                    <td class="py-3.5 px-4 font-medium text-slate-700">${f.departmentName}</td>
-                    <td class="py-3.5 px-4 text-slate-600">${f.designation}</td>
-                    <td class="py-3.5 px-4 font-mono text-blue-900">${f.email}</td>
-                    <td class="py-3.5 px-4 font-mono text-slate-600">${f.phone}</td>
+                    <td class="py-3.5 px-4">
+                      <div class="font-bold text-slate-900">${escapeHtml(f.name)}</div>
+                      <div class="text-[10px] text-slate-500">${escapeHtml(f.designation)}</div>
+                    </td>
+                    <td class="py-3.5 px-4 font-medium text-slate-700">${escapeHtml(f.departmentName)}</td>
+                    <td class="py-3.5 px-4 font-mono text-blue-900">${escapeHtml(f.email)}</td>
                     <td class="py-3.5 px-4 font-bold ${f.activeAssignmentsCount > 0 ? 'text-emerald-700' : 'text-slate-400'}">${f.activeAssignmentsCount > 0 ? `✓ ${f.activeAssignmentsCount} Associate(s)` : 'None'}</td>
-                  </tr>
-                `).join('')}
+                    <td class="py-3.5 px-4">
+                      ${u
+                        ? `<button class="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-900 font-bold border border-blue-200 btn-fac-reset" data-email="${escapeHtml(u.email)}">✓ Active • Reset</button>`
+                        : `<button class="px-3 py-1.5 rounded-lg bg-[#0b2545] hover:bg-[#001733] text-white font-bold btn-fac-provision" data-id="${escapeHtml(f.id)}">🔑 Create Login</button>`
+                      }
+                    </td>
+                  </tr>`;
+                }).join('')}
               </tbody>
             </table>
           </div>
         </div>
       `;
     },
-    attachEvents() {}
+    attachEvents(currentUser, onRefresh) {
+      document.querySelectorAll('.btn-fac-reset').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          const email = e.currentTarget.getAttribute('data-email');
+          try {
+            await FirebaseService.sendPasswordReset(email);
+            Toast.success(`Password reset link sent to ${email}`);
+          } catch (err) {
+            Toast.error(FirebaseService.friendlyAuthError(err));
+          }
+        });
+      });
+
+      document.querySelectorAll('.btn-fac-provision').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          const facId = e.currentTarget.getAttribute('data-id');
+          const fac = Storage.getFacultyById(facId);
+          if (!fac) return;
+          Modal.open({
+            title: `🔑 Activate Login — ${fac.name}`,
+            size: 'sm',
+            content: `
+              <form id="form-provision-fac" class="space-y-3 text-xs">
+                <p class="text-slate-600">Creates a real Firebase Auth login and emails a secure password setup link.</p>
+                <div>
+                  <label class="block font-bold text-slate-800 mb-1">Faculty Email Address</label>
+                  <input type="email" id="prov-fac-email" value="${escapeHtml(fac.email)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono">
+                </div>
+                <div class="flex justify-end gap-2 pt-2">
+                  <button type="button" onclick="window.Modal.close()" class="px-4 py-2 text-slate-600 font-semibold">Cancel</button>
+                  <button type="submit" id="btn-prov-fac-submit" class="px-4 py-2 bg-[#0b2545] text-white font-bold rounded-xl">Create & Send Invite</button>
+                </div>
+              </form>
+            `
+          });
+          document.getElementById('form-provision-fac')?.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const email = document.getElementById('prov-fac-email').value.trim().toLowerCase();
+            const sBtn = document.getElementById('btn-prov-fac-submit');
+            sBtn.disabled = true;
+            sBtn.textContent = 'Activating...';
+            try {
+              await FirebaseService.provisionUserAccount({
+                email,
+                password: null,
+                name: fac.name,
+                role: 'faculty',
+                linkedId: fac.id,
+                department: fac.departmentId,
+                phone: fac.phone,
+                title: fac.designation,
+                sendReset: true
+              });
+              Storage.logAudit({
+                assignmentId: 'FAC-LOGIN-ACTIVATED',
+                aidName: fac.name,
+                facultyName: 'ADMINISTRATION',
+                action: 'FACULTY_ACCOUNT_PROVISIONED',
+                previousData: 'No login',
+                newData: `Firebase Auth account created for ${email}`,
+                reason: 'Dean enabled faculty portal access',
+                changedBy: `${currentUser.name} (${currentUser.email})`
+              });
+              Modal.close();
+              Toast.success(`Login activated! Setup link sent to ${email}`);
+              onRefresh();
+            } catch (err) {
+              Toast.error(FirebaseService.friendlyAuthError(err));
+              sBtn.disabled = false;
+              sBtn.textContent = 'Create & Send Invite';
+            }
+          });
+        });
+      });
+    }
   };
 
   const DailyWorkDeanView = {
@@ -3713,14 +3405,14 @@
               <p class="text-xs text-slate-500 mt-0.5">Account credentials and institutional details</p>
             </div>
             <button id="btn-profile-change-pwd" class="px-4 py-2 bg-blue-900 text-white text-xs font-bold rounded-xl shadow-md">
-              🔑 Reset / Change Password (OTP)
+              🔑 Change Password
             </button>
           </div>
           <div class="bg-white rounded-3xl border border-slate-200 shadow-2xs p-6 space-y-3">
             <h3 class="text-lg font-black text-slate-900">${aid ? aid.name : currentUser.name}</h3>
             <p class="text-xs text-blue-900 font-bold">${aid ? aid.aidCode : ''} &bull; ${aid ? aid.departmentName : ''}</p>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t text-xs">
-              <div class="p-3 bg-slate-50 rounded-xl border"><strong>Official Email:</strong> <span class="font-mono text-blue-800">${aid ? aid.email : ''}</span></div>
+              <div class="p-3 bg-slate-50 rounded-xl border"><strong>Official Email:</strong> <span class="font-mono text-blue-800">${escapeHtml(currentUser.email || (aid ? aid.email : ''))}</span></div>
               <div class="p-3 bg-slate-50 rounded-xl border"><strong>Registered Phone:</strong> <span class="font-mono text-slate-700">${aid ? aid.phone : ''}</span></div>
               <div class="p-3 bg-slate-50 rounded-xl border"><strong>Qualifications:</strong> <span>${aid ? aid.qualifications : ''}</span></div>
               <div class="p-3 bg-slate-50 rounded-xl border"><strong>Joined Date:</strong> <span>${Calculations.formatDate(aid ? aid.dateJoined : '')}</span></div>
@@ -3729,9 +3421,9 @@
         </div>
       `;
     },
-    attachEvents(currentUser) {
+    attachEvents() {
       document.getElementById('btn-profile-change-pwd')?.addEventListener('click', () => {
-        PasswordResetService.openModal(currentUser.loginId);
+        PasswordResetService.openChangePasswordModal();
       });
     }
   };
@@ -3743,49 +3435,112 @@
     constructor() {
       this.currentUser = null;
       this.currentRoute = '';
+      this.authReady = false;
       this.init();
     }
 
     init() {
       try {
-        const savedUserId = localStorage.getItem('IMT_HYDERABAD_AUTH_USER_ID');
-        if (savedUserId) {
-          const user = (Storage.data.users || []).find(u => u.id === savedUserId);
-          if (user) this.currentUser = user;
-        }
+        // Purge any legacy insecure localStorage keys from older builds
+        try {
+          localStorage.removeItem('IMT_HYDERABAD_AUTH_USER_ID');
+          localStorage.removeItem('IMT_HYD_ERP_DATABASE_V12.0');
+          localStorage.removeItem('IMT_GATEWAY_CONFIG_V2.0');
+        } catch (e) {}
 
         window.addEventListener('hashchange', () => this.handleRouting());
 
-        let hash = window.location.hash.replace(/^#\/?/, '');
-        if (!this.currentUser) {
-          if (hash !== 'login') window.location.hash = '#login';
-          this.currentRoute = 'login';
-        } else {
-          if (!hash || hash === 'login') {
-            window.location.hash = `#${this.currentUser.role}/dashboard`;
-            this.currentRoute = `${this.currentUser.role}/dashboard`;
-          } else {
-            this.currentRoute = hash;
-          }
+        if (!FirebaseService.init()) {
+          this.renderFatalError(FirebaseService.initError || 'Firebase failed to initialize.');
+          return;
         }
 
-        this.render();
+        this.renderLoading('Verifying secure session...');
+
+        FirebaseService.auth.onAuthStateChanged(async (fbUser) => {
+          this.authReady = true;
+          if (!fbUser) {
+            this.currentUser = null;
+            Storage.reset();
+            this.currentRoute = 'login';
+            if (window.location.hash !== '#login') window.location.hash = '#login';
+            this.render();
+            return;
+          }
+
+          this.renderLoading('Loading authorized workspace...');
+          try {
+            const profile = await FirebaseService.loadOrBootstrapUserProfile(fbUser);
+            if (profile.role === 'admin') {
+              await FirebaseService.seedInitialDataIfEmpty(profile);
+            }
+            const cloudData = await FirebaseService.loadDataForUser(profile);
+            Storage.setCloudData(cloudData);
+            this.currentUser = profile;
+
+            let hash = window.location.hash.replace(/^#\/?/, '');
+            const rolePrefix = hash.split('/')[0];
+            if (!hash || hash === 'login' || (['admin', 'faculty', 'aid'].includes(rolePrefix) && rolePrefix !== profile.role)) {
+              hash = `${profile.role}/dashboard`;
+              window.location.hash = `#${hash}`;
+            }
+            this.currentRoute = hash;
+            Toast.success(`Welcome, ${profile.name}!`);
+            this.render();
+          } catch (err) {
+            console.error('Session load error:', err);
+            const msg = err.message || 'Unable to load your workspace.';
+            Toast.error(msg);
+            try { await FirebaseService.signOut(); } catch (e) {}
+            this.currentUser = null;
+            Storage.reset();
+            this.currentRoute = 'login';
+            this.render();
+            const errBox = document.getElementById('login-error');
+            if (errBox) {
+              errBox.textContent = msg;
+              errBox.classList.remove('hidden');
+            }
+          }
+        });
       } catch (e) {
         console.error('Boot Error:', e);
+        this.renderFatalError(e.message);
       }
     }
 
-    login(user) {
-      this.currentUser = user;
-      localStorage.setItem('IMT_HYDERABAD_AUTH_USER_ID', user.id);
-      Toast.success(`Welcome, ${user.name}!`);
-      window.location.hash = `#${user.role}/dashboard`;
-      this.render();
+    renderLoading(message = 'Loading...') {
+      const root = document.getElementById('app');
+      if (!root) return;
+      root.innerHTML = `
+        <div class="min-h-screen bg-[#0b1f3a] flex items-center justify-center p-6 text-white text-center">
+          <div class="space-y-3">
+            <div class="w-10 h-10 border-4 border-amber-400 border-t-transparent rounded-full animate-spin mx-auto"></div>
+            <div class="text-sm font-bold tracking-wide">${escapeHtml(message)}</div>
+          </div>
+        </div>
+      `;
     }
 
-    logout() {
+    renderFatalError(message) {
+      const root = document.getElementById('app');
+      if (!root) return;
+      root.innerHTML = `
+        <div class="min-h-screen bg-[#0b1f3a] flex items-center justify-center p-6 text-white text-center">
+          <div class="max-w-md bg-slate-900 border border-rose-500/40 rounded-3xl p-8 space-y-3">
+            <h2 class="text-lg font-black text-rose-400">Security Configuration Error</h2>
+            <p class="text-xs text-slate-300 leading-relaxed">${escapeHtml(message)}</p>
+          </div>
+        </div>
+      `;
+    }
+
+    async logout() {
+      try {
+        await FirebaseService.signOut();
+      } catch (e) {}
       this.currentUser = null;
-      localStorage.removeItem('IMT_HYDERABAD_AUTH_USER_ID');
+      Storage.reset();
       Toast.info('Signed out.');
       window.location.hash = '#login';
       this.render();
@@ -3844,7 +3599,7 @@
 
       if (!this.currentUser || this.currentRoute === 'login') {
         root.innerHTML = LoginView.render();
-        LoginView.attachEvents((u) => this.login(u));
+        LoginView.attachEvents();
         return;
       }
 
